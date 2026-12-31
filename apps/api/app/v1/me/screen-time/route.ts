@@ -1,3 +1,4 @@
+import { withRequestLogging } from '@/src/interfaces/http/request-logging';
 import { screenTimePeriodSchema, screenTimeUploadSchema, timezoneSchema } from '@dream-force/api-contract';
 import { NextResponse } from 'next/server';
 
@@ -6,7 +7,7 @@ import { HttpProblem, parseJson, problemResponse, requireAuthenticatedUser } fro
 
 export const runtime = 'nodejs';
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   try {
     const user = await requireAuthenticatedUser(request);
     const params = new URL(request.url).searchParams;
@@ -23,7 +24,7 @@ export async function GET(request: Request) {
   }
 }
 
-export async function PUT(request: Request) {
+async function handlePUT(request: Request) {
   try {
     const user = await requireAuthenticatedUser(request);
     const input = await parseJson(request, screenTimeUploadSchema);
@@ -32,3 +33,6 @@ export async function PUT(request: Request) {
     return problemResponse(error);
   }
 }
+
+export const GET = withRequestLogging('/v1/me/screen-time', handleGET);
+export const PUT = withRequestLogging('/v1/me/screen-time', handlePUT);

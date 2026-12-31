@@ -1,4 +1,5 @@
 import { createDatabaseClient } from '../../infrastructure/database/neon';
+import { logEvent, safeErrorType } from '../../infrastructure/observability/logger';
 import { createQStashClient } from '../../infrastructure/jobs/qstash';
 import { HttpProblem } from '../../interfaces/http/auth';
 
@@ -45,7 +46,7 @@ export async function finalizeAllDueAccountDeletions() {
     try {
       if (await finalizeDueAccountDeletion(id as string)) deleted += 1;
     } catch (error) {
-      console.error('Could not delete a due account', error);
+      logEvent('error', 'account.deletion_failed', { errorType: safeErrorType(error) });
     }
   }
   return deleted;
@@ -103,6 +104,6 @@ async function scheduleAccountDeletion(userId: string, dueAt: Date) {
       notBefore: Math.floor(dueAt.getTime() / 1000),
     });
   } catch (error) {
-    console.error('Could not schedule account deletion', error);
+    logEvent('error', 'account.deletion_schedule_failed', { errorType: safeErrorType(error) });
   }
 }

@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server';
 
 import { AuthenticationError, authenticateAccessToken } from '../../application/auth/auth-service';
 import { consumeRateLimits, type RateLimit } from '../../infrastructure/cache/rate-limit';
+import { logEvent, safeErrorType } from '../../infrastructure/observability/logger';
+import { recordProblemCode } from './request-logging';
 
 function describeValidationIssues(error: ZodError) {
   const output: Array<{ field: string; message: string }> = [];
@@ -80,7 +82,7 @@ export function problemResponse(error: unknown) {
     const issues = describeValidationIssues(error);
     return new HttpProblem(500, 'INVALID_API_RESPONSE', issues).response();
   }
-  console.error('Unhandled API error', error);
+  logEvent('error', 'api.unhandled_error', { errorType: safeErrorType(error) });
   return new HttpProblem(500, 'INTERNAL_ERROR').response();
 }
 
@@ -90,9 +92,10 @@ export class HttpProblem extends Error {
   }
 
   response() {
-    return NextResponse.json(
+    const response = NextResponse.json(
       { type: `https://dreamforce.app/problems/${this.code.toLowerCase()}`, title: this.code, status: this.status, code: this.code, ...(this.issues ? { issues: this.issues } : {}) },
       { status: this.status, headers: { ...this.headers, 'content-type': 'application/problem+json' } },
     );
+    return recordProblemCode(response, this.code);
   }
 }

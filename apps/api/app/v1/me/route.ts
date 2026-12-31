@@ -1,3 +1,4 @@
+import { withRequestLogging } from '@/src/interfaces/http/request-logging';
 import { updateMeSchema } from '@dream-force/api-contract';
 import { NextResponse } from 'next/server';
 
@@ -6,8 +7,8 @@ import { getProfile, updateProfile, updateSettings } from '@/src/application/mvp
 import { parseJson, problemResponse, requireAuthenticatedUser } from '@/src/interfaces/http/auth';
 
 export const runtime = 'nodejs';
-export async function GET(request: Request) { try { const user = await requireAuthenticatedUser(request); return NextResponse.json(await getProfile(user.userId)); } catch (error) { return problemResponse(error); } }
-export async function PATCH(request: Request) {
+async function handleGET(request: Request) { try { const user = await requireAuthenticatedUser(request); return NextResponse.json(await getProfile(user.userId)); } catch (error) { return problemResponse(error); } }
+async function handlePATCH(request: Request) {
   try {
     const user = await requireAuthenticatedUser(request);
     const { profile = {}, settings = {} } = await parseJson(request, updateMeSchema);
@@ -18,4 +19,8 @@ export async function PATCH(request: Request) {
     return problemResponse(error);
   }
 }
-export async function DELETE(request: Request) { try { const user = await requireAuthenticatedUser(request); return NextResponse.json(await requestAccountDeletion(user.userId), { status: 202 }); } catch (error) { return problemResponse(error); } }
+async function handleDELETE(request: Request) { try { const user = await requireAuthenticatedUser(request); return NextResponse.json(await requestAccountDeletion(user.userId), { status: 202 }); } catch (error) { return problemResponse(error); } }
+
+export const GET = withRequestLogging('/v1/me', handleGET);
+export const PATCH = withRequestLogging('/v1/me', handlePATCH);
+export const DELETE = withRequestLogging('/v1/me', handleDELETE);

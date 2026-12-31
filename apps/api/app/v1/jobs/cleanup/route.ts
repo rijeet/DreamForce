@@ -1,3 +1,4 @@
+import { withRequestLogging } from '@/src/interfaces/http/request-logging';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 import { NextResponse } from 'next/server';
@@ -12,7 +13,7 @@ export const dynamic = 'force-dynamic';
 const digest = (value: string) => createHash('sha256').update(value).digest();
 
 /** Called daily by Vercel Cron, which sends CRON_SECRET as a bearer token. */
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   try {
     const secret = readServerEnvironment().CRON_SECRET;
     const presented = request.headers.get('authorization') ?? '';
@@ -26,3 +27,5 @@ export async function GET(request: Request) {
     return problemResponse(error);
   }
 }
+
+export const GET = withRequestLogging('/v1/jobs/cleanup', handleGET);

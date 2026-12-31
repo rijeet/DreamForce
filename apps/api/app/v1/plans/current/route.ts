@@ -1,3 +1,4 @@
+import { withRequestLogging } from '@/src/interfaces/http/request-logging';
 import { NextResponse } from 'next/server';
 
 import { getCurrentPlanDay } from '@/src/application/mvp/mvp-service';
@@ -5,7 +6,7 @@ import { problemResponse, requireAuthenticatedUser, requireLocalDate } from '@/s
 
 export const runtime = 'nodejs';
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   try {
     const user = await requireAuthenticatedUser(request);
     const localDate = requireLocalDate(new URL(request.url).searchParams.get('localDate'));
@@ -14,3 +15,5 @@ export async function GET(request: Request) {
     return problemResponse(error);
   }
 }
+
+export const GET = withRequestLogging('/v1/plans/current', handleGET);

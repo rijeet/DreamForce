@@ -1,3 +1,4 @@
+import { withRequestLogging } from '@/src/interfaces/http/request-logging';
 import { createSessionSchema } from '@dream-force/api-contract';
 import { NextResponse } from 'next/server';
 
@@ -5,7 +6,7 @@ import { createFocusSession } from '@/src/application/mvp/mvp-service';
 import { HttpProblem, parseJson, problemResponse, requireAuthenticatedUser } from '@/src/interfaces/http/auth';
 
 export const runtime = 'nodejs';
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   try {
     const user = await requireAuthenticatedUser(request);
     const key = request.headers.get('idempotency-key');
@@ -17,3 +18,5 @@ export async function POST(request: Request) {
     return problemResponse(error);
   }
 }
+
+export const POST = withRequestLogging('/v1/sessions', handlePOST);

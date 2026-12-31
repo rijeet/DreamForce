@@ -6,6 +6,7 @@ import { SignJWT, createRemoteJWKSet, jwtVerify } from 'jose';
 import { finalizeDueAccountDeletion } from '../account/account-deletion';
 import { createDatabaseClient } from '../../infrastructure/database/neon';
 import { readServerEnvironment } from '../../infrastructure/env';
+import { logEvent, safeErrorType } from '../../infrastructure/observability/logger';
 
 export type UserRole = 'user' | 'admin';
 
@@ -109,6 +110,17 @@ export async function signInWithGoogleIdToken(idToken: string, preferences: { ti
     });
   } catch (error) {
     const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+    const safeCode = [
+      'ERR_JWT_EXPIRED', 'ERR_JWT_CLAIM_VALIDATION_FAILED', 'ERR_JWT_INVALID',
+      'ERR_JWS_INVALID', 'ERR_JWS_SIGNATURE_VERIFICATION_FAILED',
+      'ERR_JWKS_TIMEOUT', 'ERR_JWKS_NO_MATCHING_KEY', 'ERR_JWKS_INVALID',
+    ].includes(code) ? code : 'VERIFICATION_ERROR';
+    const claim = error && typeof error === 'object' && 'claim' in error ? String(error.claim) : '';
+    logEvent('warn', 'google.verification_failed', {
+      reason: safeCode,
+      claim: claim === 'aud' || claim === 'iss' || claim === 'exp' ? claim : undefined,
+      errorType: safeErrorType(error),
+    });
     if (code === 'ERR_JWT_EXPIRED') throw new AuthenticationError('GOOGLE_TOKEN_EXPIRED');
     if (code === 'ERR_JWT_CLAIM_VALIDATION_FAILED') {
       const claim = error && typeof error === 'object' && 'claim' in error ? String(error.claim) : '';

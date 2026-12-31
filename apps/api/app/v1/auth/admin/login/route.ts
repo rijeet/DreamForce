@@ -1,3 +1,4 @@
+import { withRequestLogging } from '@/src/interfaces/http/request-logging';
 import { adminSignInSchema, sessionTokenResponseSchema } from '@dream-force/api-contract';
 import { NextResponse } from 'next/server';
 
@@ -6,7 +7,7 @@ import { clientAddress, enforceRateLimits, parseJson, problemResponse } from '..
 
 export const runtime = 'nodejs';
 
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   try {
     const input = await parseJson(request, adminSignInSchema);
     await enforceRateLimits([
@@ -18,3 +19,5 @@ export async function POST(request: Request) {
     return problemResponse(error);
   }
 }
+
+export const POST = withRequestLogging('/v1/auth/admin/login', handlePOST);
