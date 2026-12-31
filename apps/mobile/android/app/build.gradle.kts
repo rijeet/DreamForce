@@ -24,7 +24,6 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.dreamforce.dream_force"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
@@ -71,7 +70,5 @@ flutter {
 }
 
 dependencies {
-    debugImplementation("com.github.chuckerteam.chucker:library:4.2.0")
-    debugImplementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.media:media:1.7.0")
 }

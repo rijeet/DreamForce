@@ -9,7 +9,6 @@ class DreamForceApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Dream Force',
-    debugShowCheckedModeBanner: false,
     theme: DreamForceTheme.light(),
     darkTheme: DreamForceTheme.dark(),
     home: AuthGate(

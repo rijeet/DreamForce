@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:dream_force/core/platform/plan_reminder_sync.dart';
 import 'package:dream_force/core/platform/session_media.dart';
 import 'package:dream_force/features/auth/domain/legal_content.dart';
@@ -84,7 +83,6 @@ class _AuthGateState extends State<AuthGate> {
       _error = null;
       final api = const DreamForceAuthApi();
       if (await api.hasSession()) {
-        if (kDebugMode) await api.checkReadiness();
         final profile = jsonDecode(
           (await api.request('GET', '/v1/me')).body,
         ) as Map<String, dynamic>;

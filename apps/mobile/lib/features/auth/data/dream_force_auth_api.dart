@@ -6,8 +6,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
-import 'inspectable_http_client.dart';
-
 class DreamForceAuthApi {
   const DreamForceAuthApi();
 
@@ -18,7 +16,6 @@ class DreamForceAuthApi {
     'API_BASE_URL',
     defaultValue: 'https://dream-force-backend.vercel.app',
   );
-  static final _client = InspectableHttpClient();
   static const _storage = FlutterSecureStorage();
   static const _accessKey = 'dream_force_access_token';
   static const _refreshKey = 'dream_force_refresh_token';
@@ -38,7 +35,6 @@ class DreamForceAuthApi {
     String? termsVersion,
     String? screenTimeConsentVersion,
   }) async {
-    if (kDebugMode) await checkReadiness();
     final requestBody = <String, String>{'idToken': idToken};
     // Without a terms version the API logs in and never creates an account.
     if (termsVersion != null) {
@@ -49,7 +45,7 @@ class DreamForceAuthApi {
       requestBody['screenTimeConsentVersion'] = screenTimeConsentVersion;
     }
     final response = await _send(
-      () => _client.post(
+      () => http.post(
         Uri.parse('$_baseUrl/v1/auth/google'),
         headers: const {'content-type': 'application/json'},
         body: jsonEncode(requestBody),
@@ -87,24 +83,6 @@ class DreamForceAuthApi {
       'settings': {'termsAcceptedVersion': termsAcceptedVersion},
     },
   );
-
-  Future<void> checkReadiness() async {
-    final response = await _send(
-      () => _client.get(Uri.parse('$_baseUrl/v1/ready')),
-    );
-    if (response.statusCode == 200) return;
-    if (response.statusCode == 503) {
-      final body = _decodeObject(response.body);
-      final database = body['database'] == 'ok' ? 'connected' : 'not connected';
-      if (database == 'connected') return;
-      throw AuthApiException(
-        'Dream Force database is not connected in this development environment. Check the API terminal and apps/api/.env.local.',
-      );
-    }
-    throw AuthApiException(
-      'Backend readiness check failed (HTTP ${response.statusCode}).',
-    );
-  }
 
   Future<bool> hasSession() async =>
       await _storage.read(key: _accessKey) != null ||
@@ -189,11 +167,11 @@ class DreamForceAuthApi {
     if (idempotencyKey != null) headers['idempotency-key'] = idempotencyKey;
     return _send(
       () => switch (method) {
-        'GET' => _client.get(uri, headers: headers),
-        'POST' => _client.post(uri, headers: headers, body: jsonEncode(body)),
-        'PATCH' => _client.patch(uri, headers: headers, body: jsonEncode(body)),
-        'PUT' => _client.put(uri, headers: headers, body: jsonEncode(body)),
-        'DELETE' => _client.delete(uri, headers: headers),
+        'GET' => http.get(uri, headers: headers),
+        'POST' => http.post(uri, headers: headers, body: jsonEncode(body)),
+        'PATCH' => http.patch(uri, headers: headers, body: jsonEncode(body)),
+        'PUT' => http.put(uri, headers: headers, body: jsonEncode(body)),
+        'DELETE' => http.delete(uri, headers: headers),
         _ => throw ArgumentError.value(method, 'method'),
       },
     );
@@ -259,7 +237,7 @@ class DreamForceAuthApi {
       await _storage.write(key: _pendingRefreshKey, value: nextToken);
     }
     final response = await _send(
-      () => _client.post(
+      () => http.post(
         Uri.parse('$_baseUrl/v1/auth/refresh'),
         headers: const {'content-type': 'application/json'},
         body: jsonEncode({
@@ -331,7 +309,7 @@ class DreamForceAuthApi {
     try {
       for (final token in [?refreshToken, ?pendingToken]) {
         await _send(
-          () => _client.post(
+          () => http.post(
             Uri.parse('$_baseUrl/v1/auth/logout'),
             headers: const {'content-type': 'application/json'},
             body: jsonEncode({'refreshToken': token}),

@@ -1,86 +1,63 @@
 # Dream Force
 
-Android-first focus and planning app with a Flutter client and a Vercel-hosted Next.js API.
+Flutter Android client and Next.js API hosted on Vercel.
 
-## Repository layout
+## Repository
 
-- `apps/mobile` — Flutter Android application.
-- `apps/api` — Next.js Route Handlers, Swagger UI, and future CRM.
-- `apps/api/db/migrations` — append-only Neon PostgreSQL migrations.
-- `packages/api-contract` — Zod API contracts.
-- `Plan` — approved product, technical, design, backend, implementation, and deployment documents.
-- `AGENTS.md` — concise source-of-truth and implementation guide for AI agents.
+- `apps/mobile` — Flutter application
+- `apps/api` — Next.js API and database migrations
+- `packages/api-contract` — shared API schemas
 
-## Prerequisites
+## Backend
 
-- Node.js 22+
-- npm 10+
-- Flutter 3.50+
-- An Android emulator or device for the mobile application
-
-## Run the API locally
-
-From the repository root in PowerShell:
+Install Node.js 22+ and npm 10+, then run from the repository root.
 
 ```powershell
 npm install
 Copy-Item .env.example apps/api/.env.local
-```
-
-Fill `apps/api/.env.local` with your local Neon, Upstash, Google OAuth, and JWT values. Do not put real values in `.env.example` or commit `.env.local`.
-
-```powershell
 npm run dev:api
 ```
 
-Useful local URLs:
+Fill the local environment file before starting the API. Keep secrets out of Git. The health endpoint is `/v1/health` and API documentation is at `/swagger`.
 
-- API health: `http://localhost:3000/v1/health`
-- OpenAPI JSON: `http://localhost:3000/openapi.json`
-- Swagger UI: `http://localhost:3000/swagger`
+Apply migrations with the protected unpooled database connection and verify the schema.
 
-Current production API: `https://dream-force-backend.vercel.app`  
-Current production Swagger UI: `https://dream-force-backend.vercel.app/swagger`
+```powershell
+npm run db:migrate --workspace=@dream-force/api
+npm run db:verify --workspace=@dream-force/api
+```
 
-Validate the backend before committing:
+## Production configuration
+
+The Vercel project uses `apps/api` as its root. Configure the environment variables from `.env.example` in the appropriate Vercel environment. Use the pooled database URL for runtime traffic and the unpooled URL only for protected migration tooling.
+
+Set `GOOGLE_CLIENT_ID` to the Google Web OAuth client ID. Register the Android package `com.dreamforce.dream_force` and its signing certificate SHA-1 in the same Google Cloud project.
+
+For New Relic log forwarding, set `NEW_RELIC_LICENSE_KEY` as a secret and `NEW_RELIC_APP_NAME` to `DreamForce`. The default ingestion region is US. Set `NEW_RELIC_REGION` to `EU` or `JP` if applicable. Redeploy after changing Vercel variables.
+
+The production API is https://dream-force-backend.vercel.app. Query logs in New Relic with:
+
+```sql
+SELECT * FROM Log WHERE service = 'dream-force-api' SINCE 30 minutes ago
+```
+
+## Android release
+
+Install the Flutter SDK and configure the Android release signing key locally. From `apps/mobile`, build using the same Google Web client ID as the backend.
+
+```powershell
+flutter pub get
+flutter build apk --release --dart-define=GOOGLE_SERVER_CLIENT_ID=YOUR_WEB_CLIENT_ID.apps.googleusercontent.com
+```
+
+The client defaults to the production API. Use `API_BASE_URL` at build time to select another HTTPS deployment.
+
+## Validation
 
 ```powershell
 npm run typecheck
+npm run test --workspace=@dream-force/api
 npm run build
 ```
 
-## Run the Android app
-
-The app defaults to the deployed API at `https://dream-force-backend.vercel.app`, so a local backend is not required for ordinary device use. `API_BASE_URL` can override it for local development.
-
-```powershell
-Set-Location "D:\Mobile Apps\Dream Force\apps\mobile"
-flutter pub get
-flutter analyze
-flutter test
-flutter run
-```
-
-To explicitly select the deployed backend when launching:
-
-```powershell
-flutter run --dart-define=API_BASE_URL=https://dream-force-backend.vercel.app
-```
-
-For a local API on the same Wi-Fi network, replace the URL with the computer's LAN IP and API port (for example `http://192.168.0.102:3000`). Do not use `127.0.0.1` on a physical Android phone; it refers to the phone itself.
-
-## Admin provisioning
-
-After migrations are applied and `apps/api/.env.local` is configured, create an admin only with the protected script:
-
-```powershell
-$env:DREAM_FORCE_ADMIN_PASSWORD = "use-a-unique-long-password"
-npm run provision:admin --workspace=@dream-force/api -- admin@example.com
-Remove-Item Env:DREAM_FORCE_ADMIN_PASSWORD
-```
-
-There is no public admin registration or reset endpoint.
-
-## Setup and deployment
-
-Follow [Google OAuth and Vercel Setup.md](<Plan/Google OAuth and Vercel Setup.md>) for Android package/SHA-1 registration, OAuth configuration, local environment variables, Vercel deployment, and deployment verification.
+From `apps/mobile`, run `flutter analyze` and `flutter test`.
