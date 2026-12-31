@@ -11,7 +11,7 @@ import 'inspectable_http_client.dart';
 class DreamForceAuthApi {
   const DreamForceAuthApi();
 
-  static const termsAcceptedVersion = 'terms-v2-2026-11-21';
+  static const termsAcceptedVersion = 'terms-v3-android';
   static const screenTimeConsentVersion = 'screen-time-sync-v1';
 
   static const _baseUrl = String.fromEnvironment(

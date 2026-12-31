@@ -6,9 +6,9 @@ export const healthResponseSchema = z.object({
 });
 
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
-export const CURRENT_TERMS_VERSION = 'terms-v2-2026-11-21';
+export const CURRENT_TERMS_VERSION = 'terms-v3-android';
 // Installed builds still send the previous version when they sign in.
-export const ACCEPTED_TERMS_VERSIONS = ['terms-v1-2026-11-14', CURRENT_TERMS_VERSION] as const;
+export const ACCEPTED_TERMS_VERSIONS = ['terms-v1-2026-11-14', 'terms-v2-2026-11-21', CURRENT_TERMS_VERSION] as const;
 export const SCREEN_TIME_CONSENT_VERSION = 'screen-time-sync-v1';
 
 export const timezoneSchema = z.string().min(1).max(64).refine((timezone) => {
