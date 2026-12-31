@@ -71,5 +71,7 @@ flutter {
 }
 
 dependencies {
+    debugImplementation("com.github.chuckerteam.chucker:library:4.2.0")
+    debugImplementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.media:media:1.7.0")
 }

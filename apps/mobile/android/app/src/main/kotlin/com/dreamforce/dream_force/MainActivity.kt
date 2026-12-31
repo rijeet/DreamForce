@@ -34,6 +34,14 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dream_force/network_inspector").setMethodCallHandler { call, result ->
+            if (call.method == "record") {
+                NetworkInspector.record(applicationContext, call.arguments as? Map<*, *> ?: emptyMap<Any, Any>())
+                result.success(null)
+            } else {
+                result.notImplemented()
+            }
+        }
         SessionBridge.messenger = flutterEngine.dartExecutor.binaryMessenger
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SessionBridge.CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
