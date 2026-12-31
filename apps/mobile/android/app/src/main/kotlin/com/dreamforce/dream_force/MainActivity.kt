@@ -1,5 +1,6 @@
 package com.dreamforce.dream_force
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
@@ -9,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Process
 import android.provider.Settings
 import android.os.Build
@@ -45,10 +47,11 @@ class MainActivity : FlutterActivity() {
                     stopService(Intent(this, SessionForegroundService::class.java))
                     result.success(null)
                 }
-        "alert" -> {
+                "alert" -> {
                     val args = call.arguments as? Map<*, *>
-                    SessionNotifications.alert(
+                    SessionAlerts.post(
                         this,
+                        args?.get("key") as? String ?: "session:${System.currentTimeMillis()}",
                         args?.get("title") as? String ?: "Session finished",
                         args?.get("body") as? String ?: "Your session is complete.",
                     )
@@ -56,6 +59,24 @@ class MainActivity : FlutterActivity() {
                 }
                 "schedulePlanReminders" -> {
                     PlanReminders.schedule(this, planReminders(call.arguments))
+                    result.success(null)
+                }
+                "scheduleSessionAlerts" -> {
+                    SessionAlerts.schedule(this, sessionBoundaries(call.arguments))
+                    result.success(null)
+                }
+                "applyNotificationSettings" -> {
+                    NotificationSettings(
+                        phaseAlerts = call.argument<Boolean>("phaseAlerts") ?: true,
+                        sound = call.argument<Boolean>("sound") ?: true,
+                        vibration = call.argument<Boolean>("vibration") ?: true,
+                    ).save(this)
+                    SessionNotifications.ensureChannels(this)
+                    result.success(null)
+                }
+                "canScheduleExactAlarms" -> result.success(ReminderAlarms.canExact(this))
+                "openExactAlarmSettings" -> {
+                    openExactAlarmSettings()
                     result.success(null)
                 }
                 else -> result.notImplemented()
@@ -273,6 +294,30 @@ class MainActivity : FlutterActivity() {
                 title = (map["title"] as? String ?: "Planned activity").take(80),
                 atMillis = longArg(map["atMillis"]),
             )
+        }
+    }
+
+    private fun sessionBoundaries(arguments: Any?): List<SessionAlerts.Boundary> {
+        val raw = (arguments as? Map<*, *>)?.get("boundaries") as? List<*> ?: return emptyList()
+        return raw.mapNotNull { item ->
+            val map = item as? Map<*, *> ?: return@mapNotNull null
+            SessionAlerts.Boundary(
+                key = map["key"] as? String ?: return@mapNotNull null,
+                title = map["title"] as? String ?: "Session update",
+                body = map["body"] as? String ?: "",
+                atMillis = longArg(map["atMillis"]),
+            )
+        }
+    }
+
+    private fun openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT < 31) return
+        try {
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")),
+            )
+        } catch (_: ActivityNotFoundException) {
+            // Approximate alarms remain in use on devices without this screen.
         }
     }
 

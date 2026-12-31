@@ -1,12 +1,10 @@
 package com.dreamforce.dream_force
 
-import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -21,9 +19,8 @@ object PlanReminders {
     fun schedule(context: Context, reminders: List<Reminder>) {
         val app = context.applicationContext
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val alarm = app.getSystemService(AlarmManager::class.java)
         val previous = prefs.getStringSet(KEY_IDS, emptySet()) ?: emptySet()
-        for (id in previous) alarm.cancel(pending(app, id))
+        for (id in previous) ReminderAlarms.cancel(app, pending(app, id))
 
         val now = System.currentTimeMillis()
         val kept = mutableSetOf<String>()
@@ -31,19 +28,7 @@ object PlanReminders {
         for (reminder in reminders) {
             if (reminder.atMillis <= now) continue
             val intent = pending(app, reminder.id, reminder)
-            try {
-                if (canExact(alarm)) {
-                    alarm.setExactAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        reminder.atMillis,
-                        intent,
-                    )
-                } else {
-                    alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, reminder.atMillis, intent)
-                }
-            } catch (_: SecurityException) {
-                alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, reminder.atMillis, intent)
-            }
+            ReminderAlarms.set(app, reminder.atMillis, intent)
             kept += reminder.id
             stored.put(
                 JSONObject()
@@ -75,11 +60,6 @@ object PlanReminders {
         schedule(context, reminders)
     }
 
-    private fun canExact(alarm: AlarmManager): Boolean {
-        if (Build.VERSION.SDK_INT < 31) return true
-        return alarm.canScheduleExactAlarms()
-    }
-
     private fun pending(
         context: Context,
         id: String,
@@ -104,11 +84,26 @@ object PlanReminders {
 
 class PlanReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            PlanReminders.restore(context)
-            return
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            // Sent when the person allows exact alarms; upgrades approximate ones.
+            "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
+            -> {
+                PlanReminders.restore(context)
+                SessionAlerts.restore(context)
+            }
+            PlanReminders.ACTION_REMIND -> remind(context, intent)
+            SessionAlerts.ACTION_ALERT -> SessionAlerts.post(
+                context,
+                intent.getStringExtra("key") ?: return,
+                intent.getStringExtra("title") ?: "Session update",
+                intent.getStringExtra("body") ?: "",
+            )
         }
-        if (intent.action != PlanReminders.ACTION_REMIND) return
+    }
+
+    private fun remind(context: Context, intent: Intent) {
         val id = intent.getStringExtra("id") ?: return
         val title = intent.getStringExtra("title") ?: "Planned activity"
         SessionNotifications.planReminder(context, id, title)

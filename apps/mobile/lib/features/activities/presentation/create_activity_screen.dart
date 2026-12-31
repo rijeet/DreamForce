@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dream_force/features/activities/domain/activity_draft.dart';
+import 'package:dream_force/features/auth/data/dream_force_auth_api.dart';
 import 'package:material_ui/material_ui.dart';
 
 class CreateActivityScreen extends StatefulWidget {
@@ -11,7 +12,7 @@ class CreateActivityScreen extends StatefulWidget {
   });
 
   final VoidCallback onBack;
-  final ValueChanged<ActivityDraft> onSave;
+  final Future<void> Function(ActivityDraft activity) onSave;
 
   @override
   State<CreateActivityScreen> createState() => _CreateActivityScreenState();
@@ -31,6 +32,8 @@ class _CreateActivityScreenState extends State<CreateActivityScreen> {
     'reading': Icons.auto_stories_outlined,
   };
   Timer? _repeatTimer;
+  var _saving = false;
+  String? _error;
 
   @override
   void dispose() {
@@ -40,7 +43,7 @@ class _CreateActivityScreenState extends State<CreateActivityScreen> {
   }
 
   void _adjust(int direction) {
-    setState(() => _seconds = (_seconds + direction * _step).clamp(10, 28800));
+    setState(() => _seconds = (_seconds + direction * _step).clamp(60, 28800));
   }
 
   void _startRepeat(int direction) {
@@ -68,9 +71,14 @@ class _CreateActivityScreenState extends State<CreateActivityScreen> {
         ),
       );
 
-  void _save() {
-    if (_formKey.currentState!.validate()) {
-      widget.onSave(
+  Future<void> _save() async {
+    if (_saving || !_formKey.currentState!.validate()) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.onSave(
         ActivityDraft.seconds(
           name: _nameController.text.trim(),
           icon: _activityIcons[_iconKey]!,
@@ -78,6 +86,16 @@ class _CreateActivityScreenState extends State<CreateActivityScreen> {
           plannedSeconds: _seconds,
         ),
       );
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = error is AuthApiException
+              ? error.message
+              : 'Could not save this activity.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -149,7 +167,6 @@ class _CreateActivityScreenState extends State<CreateActivityScreen> {
               ),
               SegmentedButton<String>(
                 segments: const [
-                  ButtonSegment(value: 'Seconds', label: Text('Sec')),
                   ButtonSegment(value: 'Minutes', label: Text('Min')),
                   ButtonSegment(value: 'Hours', label: Text('Hour')),
                 ],
@@ -184,24 +201,33 @@ class _CreateActivityScreenState extends State<CreateActivityScreen> {
       SafeArea(
         top: false,
         minimum: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-        child: SizedBox(
-          width: double.infinity,
-          child: FilledButton(
-            onPressed: _save,
-            child: const Text('Save activity'),
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            FilledButton(
+              onPressed: _saving ? null : _save,
+              child: Text(_saving ? 'Saving…' : 'Save activity'),
+            ),
+          ],
         ),
       ),
     ],
   );
 
   int get _step => switch (_unit) {
-    'Seconds' => 10,
     'Hours' => 3600,
     _ => 60,
   };
   String get _durationLabel => switch (_unit) {
-    'Seconds' => '$_seconds sec',
     'Hours' =>
       '${(_seconds / 3600).toStringAsFixed(_seconds % 3600 == 0 ? 0 : 1)} hr',
     _ => '${(_seconds / 60).round()} min',

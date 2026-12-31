@@ -2,6 +2,7 @@ import { ZodError, z } from 'zod';
 import { NextResponse } from 'next/server';
 
 import { AuthenticationError, authenticateAccessToken } from '../../application/auth/auth-service';
+import { consumeRateLimits, type RateLimit } from '../../infrastructure/cache/rate-limit';
 
 function describeValidationIssues(error: ZodError) {
   const output: Array<{ field: string; message: string }> = [];
@@ -32,6 +33,29 @@ export async function parseJson(request: Request, schema: z.ZodType) {
   }
 }
 
+/** Validates a date from the URL, so a bad one is a client error, not a database error. */
+export function requireLocalDate(value: string | null) {
+  const parsed = z.string().date().safeParse(value);
+  if (!parsed.success) throw new HttpProblem(400, 'INVALID_LOCAL_DATE');
+  return parsed.data;
+}
+
+export function requireUuid(value: string) {
+  const parsed = z.string().uuid().safeParse(value);
+  if (!parsed.success) throw new HttpProblem(400, 'INVALID_ID');
+  return parsed.data;
+}
+
+/** Vercel sets x-forwarded-for itself, so callers cannot choose the first address. */
+export function clientAddress(request: Request) {
+  return request.headers.get('x-forwarded-for')?.split(',')[0].trim() || 'unknown';
+}
+
+export async function enforceRateLimits(limits: RateLimit[]) {
+  const retryAfter = await consumeRateLimits(limits);
+  if (retryAfter !== null) throw new HttpProblem(429, 'RATE_LIMITED', undefined, { 'retry-after': String(retryAfter) });
+}
+
 export async function requireAuthenticatedUser(request: Request) {
   const authorization = request.headers.get('authorization');
   if (!authorization?.startsWith('Bearer ')) throw new HttpProblem(401, 'ACCESS_TOKEN_MISSING');
@@ -51,7 +75,7 @@ export async function requireAdmin(request: Request) {
 
 export function problemResponse(error: unknown) {
   if (error instanceof HttpProblem) return error.response();
-  if (error instanceof AuthenticationError) return new HttpProblem(401, error.code).response();
+  if (error instanceof AuthenticationError) return new HttpProblem(error.status, error.code).response();
   if (error instanceof ZodError) {
     const issues = describeValidationIssues(error);
     return new HttpProblem(500, 'INVALID_API_RESPONSE', issues).response();
@@ -61,14 +85,14 @@ export function problemResponse(error: unknown) {
 }
 
 export class HttpProblem extends Error {
-  constructor(readonly status: number, readonly code: string, readonly issues?: Array<{field: string; message: string}>) {
+  constructor(readonly status: number, readonly code: string, readonly issues?: Array<{field: string; message: string}>, readonly headers?: Record<string, string>) {
     super(code);
   }
 
   response() {
     return NextResponse.json(
       { type: `https://dreamforce.app/problems/${this.code.toLowerCase()}`, title: this.code, status: this.status, code: this.code, ...(this.issues ? { issues: this.issues } : {}) },
-      { status: this.status, headers: { 'content-type': 'application/problem+json' } },
+      { status: this.status, headers: { ...this.headers, 'content-type': 'application/problem+json' } },
     );
   }
 }

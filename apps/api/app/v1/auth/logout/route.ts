@@ -1,4 +1,4 @@
-import { refreshSessionSchema } from '@dream-force/api-contract';
+import { logoutSchema } from '@dream-force/api-contract';
 import { NextResponse } from 'next/server';
 
 import { revokeRefreshToken } from '../../../../src/application/auth/auth-service';
@@ -8,7 +8,7 @@ export const runtime = 'nodejs';
 
 export async function POST(request: Request) {
   try {
-    const { refreshToken } = await parseJson(request, refreshSessionSchema);
+    const { refreshToken } = await parseJson(request, logoutSchema);
     await revokeRefreshToken(refreshToken);
     return new NextResponse(null, { status: 204 });
   } catch (error) {

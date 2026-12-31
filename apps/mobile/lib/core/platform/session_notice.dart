@@ -34,3 +34,17 @@ class SessionNotice {
     );
   }
 }
+
+/// The planned end of one focus or rest block. [key] is the same for the alarm
+/// and the in-app timer, so each block is announced once.
+class PhaseBoundary {
+  const PhaseBoundary({
+    required this.key,
+    required this.notice,
+    required this.at,
+  });
+
+  final String key;
+  final SessionNotice notice;
+  final DateTime at;
+}

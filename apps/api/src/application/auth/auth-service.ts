@@ -70,7 +70,7 @@ export async function exchangeGoogleAuthorizationCode(input: {
   authorizationCode: string;
   codeVerifier: string;
   timezone?: string;
-  termsAcceptedVersion: string;
+  termsAcceptedVersion?: string;
   screenTimeConsentVersion?: string;
 }): Promise<SessionTokens> {
   const environment = readServerEnvironment();
@@ -97,7 +97,7 @@ export async function exchangeGoogleAuthorizationCode(input: {
 }
 
 /** Verifies a native Android Google ID token before issuing Dream Force tokens. */
-export async function signInWithGoogleIdToken(idToken: string, preferences: { timezone?: string; termsAcceptedVersion: string; screenTimeConsentVersion?: string }): Promise<SessionTokens> {
+export async function signInWithGoogleIdToken(idToken: string, preferences: { timezone?: string; termsAcceptedVersion?: string; screenTimeConsentVersion?: string }): Promise<SessionTokens> {
   // Country and time zone are fixed for every account. preferences.timezone is ignored.
   const environment = readServerEnvironment();
   const jwks = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
@@ -139,7 +139,7 @@ async function findOrCreateGoogleUser(identity: {
   email: string;
   displayName: string | null;
   avatarUrl: string | null;
-  termsAcceptedVersion: string;
+  termsAcceptedVersion?: string;
   screenTimeConsentVersion?: string;
 }): Promise<AuthUser> {
   const sql = createDatabaseClient();
@@ -151,6 +151,9 @@ async function findOrCreateGoogleUser(identity: {
     await saveGoogleConsent(existing[0].id, identity);
     return assertActive(existing[0]);
   }
+
+  // Logging in never creates an account; creating one requires accepted terms.
+  if (!identity.termsAcceptedVersion) throw new AuthenticationError('ACCOUNT_NOT_FOUND', 404);
 
   const normalizedEmail = normalizeEmail(identity.email);
   const created = (await sql`
@@ -193,7 +196,7 @@ async function pinFixedProfile(userId: string) {
   `;
 }
 
-async function saveGoogleConsent(userId: string, identity: { termsAcceptedVersion: string; screenTimeConsentVersion?: string }) {
+async function saveGoogleConsent(userId: string, identity: { termsAcceptedVersion?: string; screenTimeConsentVersion?: string }) {
   await createDatabaseClient()`
     UPDATE user_settings SET
       terms_accepted_version=COALESCE(${identity.termsAcceptedVersion ?? null}, terms_accepted_version),
@@ -221,27 +224,62 @@ export async function signInAdmin(email: string, password: string): Promise<Sess
   return issueSession(assertActive(user));
 }
 
-export async function rotateRefreshToken(refreshToken: string): Promise<SessionTokens> {
-  const sql = createDatabaseClient();
-  const environment = readServerEnvironment();
-  const rows = (await sql`
-    SELECT sessions.id AS session_id, users.id, users.email, users.role, users.status
+type RefreshCandidate = AuthUser & {
+  session_id: string;
+  session_live: boolean;
+  replacement_id: string | null;
+};
+
+/** Finds the session for a token and, after a rotation, its live replacement for `nextHash`. */
+async function findRefreshCandidate(tokenHash: string, nextHash: string | null) {
+  const rows = (await createDatabaseClient()`
+    SELECT sessions.id AS session_id, users.id, users.email, users.role, users.status,
+      (sessions.revoked_at IS NULL AND sessions.expires_at > now()) AS session_live,
+      replacement.id AS replacement_id
     FROM auth_sessions AS sessions
     JOIN users ON users.id = sessions.user_id
-    WHERE sessions.refresh_token_hash = decode(${refreshTokenHashHex(refreshToken)}, 'hex')
-      AND sessions.revoked_at IS NULL AND sessions.expires_at > now()
+    LEFT JOIN auth_sessions AS replacement
+      ON replacement.id = sessions.replaced_by_session_id
+      AND replacement.refresh_token_hash = decode(${nextHash}::text, 'hex')
+      AND replacement.revoked_at IS NULL AND replacement.expires_at > now()
+    WHERE sessions.refresh_token_hash = decode(${tokenHash}, 'hex')
     LIMIT 1
-  `) as (AuthUser & { session_id: string })[];
-  const current = rows[0];
-  if (!current) throw new AuthenticationError('REFRESH_TOKEN_INVALID');
+  `) as RefreshCandidate[];
+  return rows[0];
+}
+
+/**
+ * Replaces a refresh token. When the client supplies `clientNextToken`, repeating
+ * the same request after a lost response returns the same replacement session.
+ */
+export async function rotateRefreshToken(refreshToken: string, clientNextToken?: string): Promise<SessionTokens> {
+  if (clientNextToken === refreshToken) throw new AuthenticationError('REFRESH_TOKEN_INVALID');
+  const sql = createDatabaseClient();
+  const environment = readServerEnvironment();
+  const tokenHash = refreshTokenHashHex(refreshToken);
+  const clientNextHash = clientNextToken ? refreshTokenHashHex(clientNextToken) : null;
+  const current = await findRefreshCandidate(tokenHash, clientNextHash);
+  if (!current || (!current.session_live && !current.replacement_id)) {
+    throw new AuthenticationError('REFRESH_TOKEN_INVALID');
+  }
   if (await finalizeDueAccountDeletion(current.id)) throw new AuthenticationError('ACCOUNT_UNAVAILABLE');
+  const user = assertActive(current);
+  const nextRefreshToken = clientNextToken ?? randomBytes(48).toString('base64url');
+  const tokensFor = async (sessionId: string): Promise<SessionTokens> => ({
+    accessToken: await accessTokenFor(user, sessionId),
+    refreshToken: nextRefreshToken,
+    expiresIn: environment.JWT_ACCESS_TOKEN_TTL_SECONDS,
+  });
+  if (current.replacement_id) return tokensFor(current.replacement_id);
+
   const replacementId = randomUUID();
-  const nextRefreshToken = randomBytes(48).toString('base64url');
   const expiresAt = new Date(Date.now() + environment.JWT_REFRESH_TOKEN_TTL_DAYS * 86400 * 1000);
+  // PostgreSQL applies only one update per row per statement, so the old session
+  // is revoked and linked together. The self-FK is checked when the statement ends.
   const rotated = (await sql`
     WITH revoked AS (
       UPDATE auth_sessions
-      SET revoked_at = now()
+      SET revoked_at = now(), last_used_at = now(), replaced_by_session_id = ${replacementId}::uuid
       WHERE id = ${current.session_id}::uuid AND revoked_at IS NULL
       RETURNING user_id
     ), replacement AS (
@@ -249,18 +287,15 @@ export async function rotateRefreshToken(refreshToken: string): Promise<SessionT
       SELECT ${replacementId}::uuid, user_id, decode(${refreshTokenHashHex(nextRefreshToken)}, 'hex'), ${expiresAt}
       FROM revoked
       RETURNING id
-    ), linked AS (
-      UPDATE auth_sessions AS old_session
-      SET replaced_by_session_id = replacement.id
-      FROM replacement
-      WHERE old_session.id = ${current.session_id}::uuid
-      RETURNING old_session.id
     )
-    SELECT id FROM linked
+    SELECT id FROM replacement
   `) as { id: string }[];
-  if (!rotated[0]) throw new AuthenticationError('REFRESH_TOKEN_REPLAYED');
-  const user = assertActive(current);
-  return { accessToken: await accessTokenFor(user, replacementId), refreshToken: nextRefreshToken, expiresIn: environment.JWT_ACCESS_TOKEN_TTL_SECONDS };
+  if (rotated[0]) return tokensFor(replacementId);
+
+  // Another request rotated this token first. It may have been this client's own retry.
+  const raced = clientNextHash ? await findRefreshCandidate(tokenHash, clientNextHash) : undefined;
+  if (raced?.replacement_id) return tokensFor(raced.replacement_id);
+  throw new AuthenticationError('REFRESH_TOKEN_REPLAYED');
 }
 
 export async function revokeRefreshToken(refreshToken: string) {
@@ -317,7 +352,7 @@ function assertActive(user: AuthUser): AuthUser {
 }
 
 export class AuthenticationError extends Error {
-  constructor(readonly code: string) {
+  constructor(readonly code: string, readonly status = 401) {
     super(code);
   }
 }

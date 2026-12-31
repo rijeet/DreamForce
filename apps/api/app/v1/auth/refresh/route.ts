@@ -2,14 +2,15 @@ import { refreshSessionSchema, sessionTokenResponseSchema } from '@dream-force/a
 import { NextResponse } from 'next/server';
 
 import { rotateRefreshToken } from '../../../../src/application/auth/auth-service';
-import { parseJson, problemResponse } from '../../../../src/interfaces/http/auth';
+import { clientAddress, enforceRateLimits, parseJson, problemResponse } from '../../../../src/interfaces/http/auth';
 
 export const runtime = 'nodejs';
 
 export async function POST(request: Request) {
   try {
-    const { refreshToken } = await parseJson(request, refreshSessionSchema);
-    return NextResponse.json(sessionTokenResponseSchema.parse(await rotateRefreshToken(refreshToken)));
+    await enforceRateLimits([{ name: 'refresh-ip', subject: clientAddress(request), limit: 600, windowSeconds: 600 }]);
+    const { refreshToken, nextRefreshToken } = await parseJson(request, refreshSessionSchema);
+    return NextResponse.json(sessionTokenResponseSchema.parse(await rotateRefreshToken(refreshToken, nextRefreshToken)));
   } catch (error) {
     return problemResponse(error);
   }

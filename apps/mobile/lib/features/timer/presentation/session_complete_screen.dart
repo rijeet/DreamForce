@@ -14,9 +14,10 @@ class SessionCompleteScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final total = session.activity.plannedSeconds;
-    final focus = (total * 5 / 6).round();
-    final rest = total - focus;
+    final focus = session.plannedFocusSeconds;
+    final rest = session.plannedRestSeconds;
+    final focusBlocks = session.cycleCount;
+    final breaks = session.restCount;
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -39,7 +40,9 @@ class SessionCompleteScreen extends StatelessWidget {
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 4),
-                const Text('One focus block and one break.'),
+                Text(
+                  '$focusBlocks focus ${focusBlocks == 1 ? 'block' : 'blocks'} and $breaks ${breaks == 1 ? 'break' : 'breaks'}.',
+                ),
               ],
             ),
           ),

@@ -40,10 +40,13 @@ The phone talks to `https://dream-force-backend.vercel.app` unless a build overr
 | Place | What is kept | How it is used |
 | --- | --- | --- |
 | Neon PostgreSQL | The account and everything owned by it | The API reads and writes it for the signed-in user only |
-| Phone, Android Keystore via secure storage | Access token and refresh token (`dream_force_access_token`, `dream_force_refresh_token`) | Keeps the person signed in. The database stores a hash of the refresh token, not the token itself |
-| Phone, SharedPreferences | Whether the notification explanation was already shown (`session_notification_asked`) | Avoids asking again |
-| Phone, SharedPreferences `dream_force_plan_reminders` | Reminder ids, activity titles, and planned times | Restores future alarms after reboot |
+| Phone, Android Keystore via secure storage | Access token, refresh token, and, during a refresh, the next one (`dream_force_access_token`, `dream_force_refresh_token`, `dream_force_pending_refresh_token`) | Keeps the person signed in. The database stores a hash of the refresh token, not the token itself |
+| Phone, SharedPreferences | Whether each notification explanation was shown (`session_notification_asked`, `plan_notification_asked`, `exact_alarm_asked`) and planned items skipped for later days (`plan_reminder_skipped`) | Avoids asking again; avoids reminding about skipped items |
+| Phone, SharedPreferences `dream_force_notification_settings` | Alert, sound and vibration choices | Applied to alerts when the app is closed. Reset on logout |
+| Phone, SharedPreferences `dream_force_session_alerts` | End times of the running session’s blocks | Alerts when a block ends with the app closed. Cleared on logout |
+| Phone, SharedPreferences `dream_force_plan_reminders` | Reminder ids, activity titles, and planned times | Up to 14 days of reminders. Restores alarms after reboot. Cleared on logout |
 | Phone, Usage Access | Today’s per-app foreground time, read on the device | Shown in Insights. Uploaded only after screen-time sync is turned on |
+| Upstash Redis | Counters of login attempts under a hashed address or admin email, up to 15 minutes | Limits repeated login attempts |
 | Upstash Redis | One cached plan day, about 30 seconds | Speeds the Today and Plan read. It is not the record of the account |
 | Upstash QStash | A delayed job id for a pending deletion | Calls the API when the 30 days end |
 

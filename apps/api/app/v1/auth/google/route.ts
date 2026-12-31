@@ -2,12 +2,14 @@ import { googleSignInSchema, sessionTokenResponseSchema } from '@dream-force/api
 import { NextResponse } from 'next/server';
 
 import { exchangeGoogleAuthorizationCode, signInWithGoogleIdToken } from '../../../../src/application/auth/auth-service';
-import { parseJson, problemResponse } from '../../../../src/interfaces/http/auth';
+import { clientAddress, enforceRateLimits, parseJson, problemResponse } from '../../../../src/interfaces/http/auth';
 
 export const runtime = 'nodejs';
 
 export async function POST(request: Request) {
   try {
+    // Generous, because mobile networks put many people behind one address.
+    await enforceRateLimits([{ name: 'google-login-ip', subject: clientAddress(request), limit: 120, windowSeconds: 600 }]);
     const input = await parseJson(request, googleSignInSchema);
     const tokens = 'idToken' in input
       ? await signInWithGoogleIdToken(input.idToken, {

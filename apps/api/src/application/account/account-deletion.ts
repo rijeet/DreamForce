@@ -21,6 +21,20 @@ export async function finalizeDueAccountDeletion(userId: string) {
   return Boolean(rows[0]);
 }
 
+/** Daily safety net for deletions whose QStash callback never arrived. */
+export async function finalizeAllDueAccountDeletions() {
+  const rows = await sql()`
+    DELETE FROM users
+    WHERE status='deletion_pending' AND deletion_due_at IS NOT NULL AND deletion_due_at <= now()
+    RETURNING id
+  `;
+  return rows.length;
+}
+
+export async function removeExpiredIdempotencyRecords() {
+  await sql()`DELETE FROM idempotency_records WHERE expires_at <= now()`;
+}
+
 export async function requestAccountDeletion(userId: string) {
   if (await finalizeDueAccountDeletion(userId)) throw new HttpProblem(401, 'ACCOUNT_DELETED');
   const rows = (await sql()`
@@ -33,7 +47,8 @@ export async function requestAccountDeletion(userId: string) {
   const schedule = rows[0];
   if (!schedule) throw new HttpProblem(409, 'ACCOUNT_UNAVAILABLE');
   const dueAt = new Date(schedule.deletionDueAt);
-  void scheduleAccountDeletion(userId, dueAt);
+  // Awaited because Vercel can stop the function once the response is sent.
+  await scheduleAccountDeletion(userId, dueAt);
   return { accountStatus: schedule.accountStatus, deletionDueAt: dueAt.toISOString() };
 }
 

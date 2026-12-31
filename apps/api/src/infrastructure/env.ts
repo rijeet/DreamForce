@@ -14,6 +14,8 @@ const serverEnvironmentSchema = z.object({
   JWT_REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(30).max(365).default(30),
   INSIGHTS_HEATMAP_EARLIEST_YEAR: z.coerce.number().int().min(2000).max(2100).default(2019),
   ADMIN_SESSION_SECRET: z.string().min(32),
+  // Without it the daily clean-up route rejects every call.
+  CRON_SECRET: z.preprocess((value) => value || undefined, z.string().min(16).optional()),
 });
 
 export type ServerEnvironment = z.infer<typeof serverEnvironmentSchema>;

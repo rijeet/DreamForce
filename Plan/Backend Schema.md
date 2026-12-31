@@ -8,8 +8,8 @@
 
 ## Authentication flow
 
-1. **User sign up:** A standard user acknowledges the Terms version, may separately opt in to screen-time cloud sync, then chooses **Continue with Google**. The Flutter app uses Google OpenID Connect. The API validates issuer, audience, signature, expiration, and subject. If the Google subject is unknown, it creates `users`, `user_profiles`, and `user_settings` with `role = 'user'`; it records the Terms version and any affirmative screen-time consent. Android Usage Access remains a separate OS permission.
-2. **Login:** Standard users sign in with Google. Admins are created only by a protected bootstrap/provisioning script with email and password; their password is stored exclusively as an Argon2id hash. Both flows create an `auth_sessions` row and return a short-lived access token plus an opaque, rotated refresh token. The mobile app stores tokens only in Android Keystore/iOS Keychain.
+1. **User sign up:** A standard user acknowledges the Terms version, may separately opt in to screen-time cloud sync, then chooses **Continue with Google**. The Flutter app uses Google OpenID Connect. The API validates issuer, audience, signature, expiration, and subject. If the Google subject is unknown and a Terms version was sent, it creates `users`, `user_profiles`, and `user_settings` with `role = 'user'`; it records the Terms version and any affirmative screen-time consent. Android Usage Access remains a separate OS permission.
+2. **Login:** Standard users sign in with Google without sending a Terms version; stored consent is unchanged, and an unknown subject returns `404 ACCOUNT_NOT_FOUND` without creating rows. `PATCH /v1/me` with `settings.termsAcceptedVersion` records agreement to updated Terms. Admins are created only by a protected bootstrap/provisioning script with email and password; their password is stored exclusively as an Argon2id hash. Both flows create an `auth_sessions` row and return a short-lived access token plus an opaque, rotated refresh token. The mobile app stores tokens only in Android Keystore/iOS Keychain.
 3. **Session / token:** Access token is a signed JWT with `sub = users.id`, issuer, audience, expiry, and a session identifier. API routes require `Authorization: Bearer <access_token>`. Refresh sends the opaque refresh token; the server hashes it, validates the session, rotates it, and revokes the previous token.
 4. **Logout and password reset:** Logout revokes the current `auth_sessions` record and deletes local secure tokens. Standard users recover access through Google. Admin password reset is an operator-only, audited provisioning-script action; no public admin-registration or password-reset endpoint exists. “Sign out of all devices” revokes all active sessions for the user.
 
@@ -190,6 +190,8 @@ Constraints: unique `(plan_id, weekday, position)`.
 | updated_at | timestamptz | Last change time |
 
 Constraint: unique `(plan_entry_id, local_date)` when `plan_entry_id` is present.
+
+Saving a plan replaces its entries. Untouched occurrences from today onward are rebuilt. Occurrences that were started, completed or skipped, and past ones, are kept and `plan_entry_id` is moved to the matching new entry (same activity and weekday, same start time first). If the activity was removed, `plan_entry_id` becomes null.
 
 ### focus_sessions
 

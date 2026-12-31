@@ -2,45 +2,88 @@ import 'package:dream_force/core/platform/plan_reminder.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  final now = DateTime(2026, 11, 21, 9, 30);
+  // Saturday 21 November 2026, 09:30 in Dhaka.
+  final now = DateTime.utc(2026, 11, 21, 3, 30);
 
-  test('schedules a later planned activity at its start time', () {
-    final reminders = remindersForToday([
-      {
-        'id': 'study',
-        'name': 'Study',
-        'displayState': 'scheduled',
-        'localStartTime': '18:15:00',
-      },
-    ], now);
+  List<PlanReminder> build({
+    List<Map<String, dynamic>> occurrences = const [],
+    List<Map<String, dynamic>> entries = const [],
+    Set<String> skipped = const {},
+  }) => upcomingReminders(
+    occurrences: occurrences,
+    occurrenceDate: '2026-11-21',
+    entries: entries,
+    templates: const [
+      {'id': 't1', 'name': 'Study'},
+    ],
+    now: now,
+    skipped: skipped,
+  );
 
-    expect(reminders, hasLength(1));
+  Map<String, dynamic> occurrence(String state, String? time) => {
+    'id': 'o-$state-$time',
+    'name': 'Study',
+    'displayState': state,
+    'localStartTime': time,
+  };
+
+  test('schedules a later item today in Dhaka time', () {
+    final reminders = build(occurrences: [occurrence('scheduled', '18:15:00')]);
     expect(reminders.single.title, 'Study');
-    expect(reminders.single.at, DateTime(2026, 11, 21, 18, 15));
+    expect(reminders.single.at, DateTime.utc(2026, 11, 21, 12, 15));
   });
 
-  test('skips past times, any-time items, and items already started', () {
-    final reminders = remindersForToday([
-      {
-        'id': 'past',
-        'name': 'Coding',
-        'displayState': 'scheduled',
-        'localStartTime': '08:00:00',
-      },
-      {
-        'id': 'open',
-        'name': 'Reading',
-        'displayState': 'scheduled',
-        'localStartTime': null,
-      },
-      {
-        'id': 'done',
-        'name': 'Exercise',
-        'displayState': 'started',
-        'localStartTime': '20:00:00',
-      },
-    ], now);
+  test('leaves out past, any-time, skipped and started items', () {
+    expect(
+      build(
+        occurrences: [
+          occurrence('scheduled', '08:00:00'),
+          occurrence('scheduled', null),
+          occurrence('skipped', '20:00:00'),
+          occurrence('started', '20:00:00'),
+        ],
+      ),
+      isEmpty,
+    );
+  });
 
-    expect(reminders, isEmpty);
+  test('covers 14 days from weekly entries without repeating today', () {
+    final reminders = build(
+      entries: [
+        {
+          'id': 'sat',
+          'templateId': 't1',
+          'weekday': 6,
+          'localStartTime': '07:00:00',
+        },
+        {
+          'id': 'sun',
+          'templateId': 't1',
+          'weekday': 7,
+          'localStartTime': '07:00:00',
+        },
+      ],
+    );
+    expect(reminders.map((item) => item.id), [
+      'sun:2026-11-22',
+      'sat:2026-11-28',
+      'sun:2026-11-29',
+    ]);
+    expect(reminders.first.at, DateTime.utc(2026, 11, 22, 1));
+  });
+
+  test('respects a skip made for a later day', () {
+    final reminders = build(
+      entries: [
+        {
+          'id': 'sun',
+          'templateId': 't1',
+          'weekday': 7,
+          'localStartTime': '07:00:00',
+        },
+      ],
+      skipped: {skippedItemKey('2026-11-22', 't1', '07:00:00')},
+    );
+    expect(reminders.single.id, 'sun:2026-11-29');
   });
 }

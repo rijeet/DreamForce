@@ -1,5 +1,5 @@
 import { OpenAPIRegistry, OpenApiGeneratorV31, extendZodWithOpenApi } from '@asteasolutions/zod-to-openapi';
-import { activityInsightsResponseSchema, activityTemplateSchema, adminSignInSchema, createSessionSchema, dailyReviewSchema, googleSignInSchema, healthResponseSchema, refreshSessionSchema, screenTimeInsightsResponseSchema, screenTimeUploadSchema, sessionEventSchema, sessionTokenResponseSchema, skipPlanOccurrenceSchema, updateProfileSchema, updateWeeklyPlanSchema, weeklyPlanSchema } from '@dream-force/api-contract';
+import { activityInsightsResponseSchema, activityTemplateSchema, adminSignInSchema, createSessionSchema, dailyReviewSchema, googleSignInSchema, healthResponseSchema, logoutSchema, refreshSessionSchema, screenTimeInsightsResponseSchema, screenTimeUploadSchema, sessionEventSchema, sessionTokenResponseSchema, skipPlanOccurrenceSchema, updateMeSchema, updateWeeklyPlanSchema, weeklyPlanSchema } from '@dream-force/api-contract';
 import { z } from 'zod';
 
 extendZodWithOpenApi(z);
@@ -32,7 +32,7 @@ registry.registerPath({ method: 'put', path: '/v1/me/screen-time', tags: ['Insig
 const bearerSecurity = [{ bearerAuth: [] }];
 const mvpPaths = [
   ['get', '/v1/me', undefined, 'Read current profile and settings.', 'Profile & Settings'],
-  ['patch', '/v1/me', z.object({ profile: updateProfileSchema.optional(), settings: z.object({}).passthrough().optional() }), 'Update current profile or settings.', 'Profile & Settings'],
+  ['patch', '/v1/me', updateMeSchema, 'Update current profile or settings.', 'Profile & Settings'],
   ['get', '/v1/activity-templates', undefined, 'List own and built-in activities.', 'Activities'],
   ['post', '/v1/activity-templates', activityTemplateSchema, 'Create an activity template.', 'Activities'],
   ['post', '/v1/sessions', createSessionSchema, 'Create an automatic focus/rest session. Requires Idempotency-Key.', 'Focus Sessions'],
@@ -63,12 +63,13 @@ registry.registerPath({ method: 'put', path: '/v1/daily-reviews/{localDate}', ta
 registry.registerPath({ method: 'delete', path: '/v1/daily-reviews/{localDate}', tags: ['Daily Reviews'], security: bearerSecurity, request: { params: z.object({ localDate: z.string().date() }) }, responses: { 204: { description: 'Review deleted' } } });
 registry.registerPath({ method: 'delete', path: '/v1/me', tags: ['Profile & Settings'], description: 'Confirm account deletion and start the 30-day countdown. Repeating the request keeps the original deadline.', security: bearerSecurity, responses: { 202: { description: 'Deletion is scheduled' }, 401: { description: 'Access token required or the account was already deleted' }, 409: { description: 'Account cannot be deleted' } } });
 registry.registerPath({ method: 'post', path: '/v1/me/deletion/cancel', tags: ['Profile & Settings'], description: 'Stop a pending account deletion before the 30-day timer ends.', security: bearerSecurity, responses: { 204: { description: 'Deletion cancelled' }, 401: { description: 'Access token required or the account was already deleted' }, 409: { description: 'No deletion is pending' } } });
+registry.registerPath({ method: 'get', path: '/v1/jobs/cleanup', tags: ['System'], description: 'Daily Vercel Cron job that removes accounts past their deletion time and expired idempotency records.', responses: { 200: { description: 'Clean-up finished' }, 401: { description: 'Missing or invalid CRON_SECRET' } } });
 registry.registerPath({ method: 'post', path: '/v1/jobs/account-deletions', tags: ['System'], description: 'QStash callback that removes an account once its deletion time has passed.', responses: { 200: { description: 'Deletion checked' }, 401: { description: 'Missing or invalid QStash signature' } } });
 
 for (const [path, requestSchema, description] of [
-  ['/v1/auth/google', googleSignInSchema, 'Verify an Android Google ID token or exchange a PKCE authorization code.'],
+  ['/v1/auth/google', googleSignInSchema, 'Verify an Android Google ID token or exchange a PKCE authorization code. Without termsAcceptedVersion this only logs in to an existing account.'],
   ['/v1/auth/admin/login', adminSignInSchema, 'Authenticate a script-provisioned admin.'],
-  ['/v1/auth/refresh', refreshSessionSchema, 'Rotate an opaque refresh token.'],
+  ['/v1/auth/refresh', refreshSessionSchema, 'Rotate an opaque refresh token. Repeating the request with the same nextRefreshToken after a lost response returns the same session.'],
 ] as const) {
   registry.registerPath({
     method: 'post',
@@ -81,6 +82,8 @@ for (const [path, requestSchema, description] of [
       201: { description: 'New session tokens', content: { 'application/json': { schema: sessionTokenResponseSchema } } },
       400: { description: 'Invalid request', content: { 'application/problem+json': { schema: problemSchema } } },
       401: { description: 'Authentication failed', content: { 'application/problem+json': { schema: problemSchema } } },
+      429: { description: 'RATE_LIMITED: retry after the Retry-After header', content: { 'application/problem+json': { schema: problemSchema } } },
+      ...(path === '/v1/auth/google' ? { 404: { description: 'ACCOUNT_NOT_FOUND: log in found no account', content: { 'application/problem+json': { schema: problemSchema } } } } : {}),
     },
   });
 }
@@ -89,7 +92,7 @@ registry.registerPath({
   method: 'post',
   path: '/v1/auth/logout',
   tags: ['Authentication'],
-  request: { body: { content: { 'application/json': { schema: refreshSessionSchema } } } },
+  request: { body: { content: { 'application/json': { schema: logoutSchema } } } },
   responses: { 204: { description: 'Refresh session revoked' } },
 });
 

@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
@@ -40,8 +41,8 @@ object SessionBridge {
 
 object SessionNotifications {
     const val PLAYBACK_CHANNEL = "session_playback"
-    const val FINISHED_CHANNEL = "session_finished"
-    const val PLAN_CHANNEL = "plan_reminders"
+    const val FINISHED_CHANNEL = "session_finished_v2"
+    const val PLAN_CHANNEL = "plan_reminders_v2"
     const val PLAYBACK_ID = 41
     const val FINISHED_ID = 42
 
@@ -54,8 +55,21 @@ object SessionNotifications {
     }
 
     fun ensureChannels(context: Context) {
+        val settings = NotificationSettings.load(context)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java)
+        // A channel's sound cannot change after creation, so the silent ones are replaced.
+        manager.deleteNotificationChannel("session_finished")
+        manager.deleteNotificationChannel("plan_reminders")
+        for (suffix in NotificationSettings.ALL_SUFFIXES - settings.channelSuffix) {
+            manager.deleteNotificationChannel(FINISHED_CHANNEL + suffix)
+            manager.deleteNotificationChannel(PLAN_CHANNEL + suffix)
+        }
+        val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val soundUse = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
         val playback = NotificationChannel(
             PLAYBACK_CHANNEL,
             "Running session",
@@ -66,48 +80,44 @@ object SessionNotifications {
             setShowBadge(false)
         }
         val finished = NotificationChannel(
-            FINISHED_CHANNEL,
+            FINISHED_CHANNEL + settings.channelSuffix,
             "Session finished",
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = "Alerts when a focus or rest block finishes."
-            setSound(null, null)
-            enableVibration(true)
+            if (settings.sound) setSound(sound, soundUse) else setSound(null, null)
+            enableVibration(settings.vibration)
         }
         val planned = NotificationChannel(
-            PLAN_CHANNEL,
+            PLAN_CHANNEL + settings.channelSuffix,
             "Today’s plan",
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = "Alerts when a planned activity’s start time arrives."
-            setSound(null, null)
-            enableVibration(true)
+            if (settings.sound) setSound(sound, soundUse) else setSound(null, null)
+            enableVibration(settings.vibration)
         }
         manager.createNotificationChannel(playback)
         manager.createNotificationChannel(finished)
         manager.createNotificationChannel(planned)
     }
 
-    fun playSound(context: Context) {
-        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION) ?: return
-        val ringtone = RingtoneManager.getRingtone(context.applicationContext, uri) ?: return
-        if (!ringtone.isPlaying) ringtone.play()
-    }
-
     fun alert(context: Context, title: String, body: String) {
         ensureChannels(context)
-        playSound(context)
         if (!canPost(context)) return
-        val notification = NotificationCompat.Builder(context, FINISHED_CHANNEL)
+        val settings = NotificationSettings.load(context)
+        val channel = FINISHED_CHANNEL + settings.channelSuffix
+        val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_session_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(settings.defaults)
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(publicVersion(context, FINISHED_CHANNEL, "Session update", body))
+            .setPublicVersion(publicVersion(context, channel, "Session update", body))
             .setContentIntent(openApp(context, 3))
             .build()
         manager(context).notify(FINISHED_ID, notification)
@@ -115,20 +125,22 @@ object SessionNotifications {
 
     fun planReminder(context: Context, occurrenceId: String, title: String) {
         ensureChannels(context)
-        playSound(context)
         if (!canPost(context)) return
-        val notification = NotificationCompat.Builder(context, PLAN_CHANNEL)
+        val settings = NotificationSettings.load(context)
+        val channel = PLAN_CHANNEL + settings.channelSuffix
+        val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_session_notification)
             .setContentTitle(title)
             .setContentText("It's time for your planned session.")
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(settings.defaults)
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(
                 publicVersion(
                     context,
-                    PLAN_CHANNEL,
+                    channel,
                     "Planned session",
                     "It's time for your planned session.",
                 ),

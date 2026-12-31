@@ -132,7 +132,7 @@ Use semantic tokens in implementation; individual screens must not introduce una
 ### Create account
 
 - **Layout, top to bottom:** Status bar; short brand/value header; private-account reassurance; required Terms/Privacy acknowledgement; optional screen-time cloud-sync consent; Google sign-in button; disclosure copy.
-- **Key elements:** Continue with Google; required Terms and Privacy checkbox; separate default-off screen-time sync checkbox naming uploaded fields and purpose.
+- **Key elements:** Continue with Google; in-app Terms and Privacy reader with I agree at the end; link to Login (which has no agreement step); separate default-off screen-time sync checkbox naming uploaded fields and purpose.
 - **Primary action:** Google sign-in only becomes available after the agreement is acknowledged.
 
 ### Today
