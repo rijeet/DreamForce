@@ -1,3 +1,4 @@
+import { withRequestLogging } from '@/src/interfaces/http/request-logging';
 import { NextResponse } from 'next/server';
 
 import { cancelAccountDeletion } from '@/src/application/account/account-deletion';
@@ -5,7 +6,7 @@ import { problemResponse, requireAuthenticatedUser } from '@/src/interfaces/http
 
 export const runtime = 'nodejs';
 
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   try {
     const user = await requireAuthenticatedUser(request);
     await cancelAccountDeletion(user.userId);
@@ -14,3 +15,5 @@ export async function POST(request: Request) {
     return problemResponse(error);
   }
 }
+
+export const POST = withRequestLogging('/v1/me/deletion/cancel', handlePOST);

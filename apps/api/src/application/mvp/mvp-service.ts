@@ -53,8 +53,8 @@ export async function getProfile(userId: string) {
 export async function updateProfile(userId: string, input: ProfileInput) {
   const current = await getProfile(userId);
   const profile = {
-    displayName: input.displayName ?? current.displayName,
-    avatarUrl: input.avatarUrl ?? current.avatarUrl,
+    displayName: input.displayName === undefined ? current.displayName : input.displayName,
+    avatarUrl: input.avatarUrl === undefined ? current.avatarUrl : input.avatarUrl,
     locale: input.locale ?? current.locale,
     gender: input.gender === undefined ? current.gender : input.gender,
     dateOfBirth: input.dateOfBirth === undefined ? current.dateOfBirth : input.dateOfBirth,
@@ -84,7 +84,9 @@ export async function updateSettings(userId: string, input: SettingsInput) {
         screen_time_sync_enabled=${input.screenTimeSyncEnabled ?? current.screenTimeSyncEnabled},
         screen_time_consent_version=CASE WHEN ${enablingScreenTimeSync} THEN ${input.screenTimeConsentVersion ?? null} ELSE screen_time_consent_version END,
         screen_time_consent_at=CASE WHEN ${enablingScreenTimeSync} THEN now() ELSE screen_time_consent_at END,
-        screen_time_sync_revoked_at=CASE WHEN ${revokingScreenTimeSync} THEN now() WHEN ${enablingScreenTimeSync} THEN NULL ELSE screen_time_sync_revoked_at END
+        screen_time_sync_revoked_at=CASE WHEN ${revokingScreenTimeSync} THEN now() WHEN ${enablingScreenTimeSync} THEN NULL ELSE screen_time_sync_revoked_at END,
+        terms_accepted_version=COALESCE(${input.termsAcceptedVersion ?? null}, terms_accepted_version),
+        terms_accepted_at=CASE WHEN ${input.termsAcceptedVersion !== undefined} THEN now() ELSE terms_accepted_at END
       WHERE user_id=${userId}::uuid
       RETURNING user_id
     ), removed AS (
@@ -260,7 +262,31 @@ export async function patchActivity(userId: string, id: string, input: ActivityP
 }
 
 export async function archiveActivity(userId: string, id: string) {
-  const rows = await sql()`UPDATE activity_templates SET archived_at=now(), version=version+1 WHERE id=${id}::uuid AND owner_user_id=${userId}::uuid AND archived_at IS NULL RETURNING id`;
+  // Planned items that already have a session stay as history.
+  const rows = await sql()`
+    WITH archived AS (
+      UPDATE activity_templates SET archived_at=now(), version=version+1
+      WHERE id=${id}::uuid AND owner_user_id=${userId}::uuid AND archived_at IS NULL
+      RETURNING id
+    ), removed_occurrences AS (
+      DELETE FROM plan_occurrences o USING archived a
+      WHERE o.template_id=a.id AND o.user_id=${userId}::uuid AND o.state IN ('scheduled','unstarted')
+        AND o.local_date >= (now() AT TIME ZONE o.timezone)::date
+        AND NOT EXISTS (SELECT 1 FROM focus_sessions f WHERE f.plan_occurrence_id=o.id)
+      RETURNING o.id
+    ), occurrence_barrier AS (
+      SELECT count(*) AS removed_count FROM removed_occurrences
+    ), removed_entries AS (
+      DELETE FROM weekly_plan_entries e USING archived a, weekly_plans p, occurrence_barrier
+      WHERE e.template_id=a.id AND p.id=e.plan_id AND p.user_id=${userId}::uuid
+      RETURNING e.plan_id
+    ), changed_plans AS (
+      UPDATE weekly_plans SET version=version+1
+      WHERE id IN (SELECT plan_id FROM removed_entries)
+      RETURNING id
+    )
+    SELECT id FROM archived
+  `;
   if (!rows[0]) notFound('ACTIVITY_NOT_FOUND');
   await invalidatePlanDayCache(userId);
 }
@@ -272,7 +298,25 @@ function schedule(totalMinutes: number) {
   return [{ type: 'focus', seconds: focusSeconds }, { type: 'rest', seconds: totalSeconds - focusSeconds }];
 }
 
-export async function createFocusSession(userId: string, input: SessionInput) {
+const CREATE_SESSION_ENDPOINT = 'POST /v1/sessions';
+
+/** Returns the session an earlier request with this key created, if any. */
+async function findIdempotentSession(userId: string, key: string, hash: string) {
+  const rows = await sql()`
+    SELECT encode(request_hash, 'hex') AS hash, response_body->>'id' AS id
+    FROM idempotency_records
+    WHERE user_id=${userId}::uuid AND endpoint_key=${CREATE_SESSION_ENDPOINT} AND idempotency_key=${key}
+  `;
+  const record = rows[0];
+  if (!record) return null;
+  if (record.hash !== hash) throw new HttpProblem(422, 'IDEMPOTENCY_KEY_REUSED');
+  return record.id as string;
+}
+
+export async function createFocusSession(userId: string, input: SessionInput, idempotencyKey: string) {
+  const hash = requestHash(input);
+  const earlier = await findIdempotentSession(userId, idempotencyKey, hash);
+  if (earlier) return getFocusSession(userId, earlier);
   if (input.planOccurrenceId) {
     const occurrence = await sql()`
       SELECT o.template_id FROM plan_occurrences o
@@ -289,20 +333,39 @@ export async function createFocusSession(userId: string, input: SessionInput) {
       conflict('PLAN_OCCURRENCE_TEMPLATE_MISMATCH');
     }
   }
-  const phases = schedule(input.plannedMinutes);
+  const phases = schedule(input.plannedMinutes).map((phase, position) => ({ position, ...phase }));
   const now = new Date();
   const target = new Date(now.getTime() + phases[0].seconds * 1000);
+  const sessionId = randomUUID();
   try {
-    const rows = await sql()`INSERT INTO focus_sessions (user_id, template_id, plan_occurrence_id, name_snapshot, icon_key_snapshot, category_snapshot, planned_minutes, schedule_version, status, current_phase, current_phase_index, started_at, phase_started_at, phase_target_end_at, client_timezone) VALUES (${userId}::uuid, ${input.templateId ?? null}::uuid, ${input.planOccurrenceId ?? null}::uuid, ${input.name}, ${input.iconKey}, ${input.category ?? null}, ${input.plannedMinutes}, 1, 'running', 'focus', 0, ${now}, ${now}, ${target}, ${input.timezone}) RETURNING *`;
-    const session = rows[0] as Record<string, unknown>;
-    await Promise.all(phases.map((phase, position) => sql()`INSERT INTO session_phases (session_id, position, phase_type, planned_seconds, started_at) VALUES (${session.id as string}::uuid, ${position}, ${phase.type}, ${phase.seconds}, ${position === 0 ? now : null})`));
-    await sql()`INSERT INTO session_events (session_id, user_id, client_event_id, event_type, occurred_at) VALUES (${session.id as string}::uuid, ${userId}::uuid, ${randomUUID()}::uuid, 'started', ${now})`;
-    if (input.planOccurrenceId) await invalidatePlanDayCache(userId);
-    return getFocusSession(userId, session.id as string);
+    // One statement: the session, its phases, its event and the retry record
+    // are all stored or none are.
+    await sql()`
+      WITH session AS (
+        INSERT INTO focus_sessions (id, user_id, template_id, plan_occurrence_id, name_snapshot, icon_key_snapshot, category_snapshot, planned_minutes, schedule_version, status, current_phase, current_phase_index, started_at, phase_started_at, phase_target_end_at, client_timezone)
+        VALUES (${sessionId}::uuid, ${userId}::uuid, ${input.templateId ?? null}::uuid, ${input.planOccurrenceId ?? null}::uuid, ${input.name}, ${input.iconKey}, ${input.category ?? null}, ${input.plannedMinutes}, 1, 'running', 'focus', 0, ${now}, ${now}, ${target}, ${input.timezone})
+        RETURNING id
+      ), phases AS (
+        INSERT INTO session_phases (session_id, position, phase_type, planned_seconds, started_at)
+        SELECT session.id, p.position, p.type, p.seconds, CASE WHEN p.position=0 THEN ${now}::timestamptz END
+        FROM session CROSS JOIN jsonb_to_recordset(${JSON.stringify(phases)}::jsonb) AS p(position smallint, type text, seconds integer)
+      ), event AS (
+        INSERT INTO session_events (session_id, user_id, client_event_id, event_type, occurred_at)
+        SELECT session.id, ${userId}::uuid, gen_random_uuid(), 'started', ${now}::timestamptz FROM session
+      )
+      INSERT INTO idempotency_records (user_id, endpoint_key, idempotency_key, request_hash, response_status, response_body, expires_at)
+      SELECT ${userId}::uuid, ${CREATE_SESSION_ENDPOINT}, ${idempotencyKey}, decode(${hash}, 'hex'), 201, jsonb_build_object('id', session.id), now() + interval '1 day'
+      FROM session
+    `;
   } catch (error) {
+    // The same request may have finished on another connection first.
+    const raced = await findIdempotentSession(userId, idempotencyKey, hash);
+    if (raced) return getFocusSession(userId, raced);
     if (String(error).includes('focus_sessions_one_open_per_user_idx')) conflict('OPEN_SESSION_EXISTS');
     throw error;
   }
+  if (input.planOccurrenceId) await invalidatePlanDayCache(userId);
+  return getFocusSession(userId, sessionId);
 }
 
 export async function getFocusSession(userId: string, id: string) {
@@ -323,56 +386,140 @@ async function advanceDueSession(userId: string, id: string) {
   // A delayed client can miss more than one boundary. Catch up from each
   // persisted target instant until the active phase is current or complete.
   while (true) {
-    const sessions = await sql()`SELECT * FROM focus_sessions WHERE id=${id}::uuid AND user_id=${userId}::uuid AND status='running' AND phase_target_end_at <= now()`;
+    const sessions = await sql()`SELECT version, current_phase_index, phase_target_end_at, plan_occurrence_id FROM focus_sessions WHERE id=${id}::uuid AND user_id=${userId}::uuid AND status='running' AND phase_target_end_at <= now()`;
     const session = sessions[0] as Record<string, unknown> | undefined;
     if (!session) return;
     const index = Number(session.current_phase_index);
-    const phaseRows = await sql()`SELECT * FROM session_phases WHERE session_id=${id}::uuid ORDER BY position`;
-    const phase = phaseRows[index] as Record<string, unknown> | undefined;
-    if (!phase) return;
+    const version = Number(session.version);
+    const phaseRows = await sql()`SELECT phase_type, planned_seconds FROM session_phases WHERE session_id=${id}::uuid ORDER BY position`;
+    if (!phaseRows[index]) return;
     const phaseEnd = new Date(session.phase_target_end_at as string);
     const next = phaseRows[index + 1] as Record<string, unknown> | undefined;
 
-    // Marking the phase is idempotent. The version/index/target predicate below
-    // ensures only one concurrent reader advances and emits the boundary event.
-    await sql()`UPDATE session_phases SET ended_at=${phaseEnd}, actual_seconds=planned_seconds WHERE id=${phase.id as string}::uuid AND ended_at IS NULL`;
+    // The version predicate lets only one concurrent reader advance, and the
+    // phase and event rows are written only by the statement that did.
     if (!next) {
-      const completed = await sql()`UPDATE focus_sessions SET status='completed', current_phase='finished', phase_target_end_at=null, phase_started_at=null, ended_at=${phaseEnd}, actual_focus_seconds=(SELECT COALESCE(sum(actual_seconds),0) FROM session_phases WHERE session_id=${id}::uuid AND phase_type='focus'), actual_rest_seconds=(SELECT COALESCE(sum(actual_seconds),0) FROM session_phases WHERE session_id=${id}::uuid AND phase_type='rest'), version=version+1 WHERE id=${id}::uuid AND user_id=${userId}::uuid AND status='running' AND current_phase_index=${index} AND phase_target_end_at=${session.phase_target_end_at as Date} AND phase_target_end_at <= now() RETURNING id`;
+      const completed = await sql()`
+        WITH changed AS (
+          UPDATE focus_sessions SET status='completed', current_phase='finished', phase_target_end_at=null, phase_started_at=null, ended_at=${phaseEnd},
+            actual_focus_seconds=(SELECT COALESCE(sum(planned_seconds),0) FROM session_phases WHERE session_id=${id}::uuid AND phase_type='focus'),
+            actual_rest_seconds=(SELECT COALESCE(sum(planned_seconds),0) FROM session_phases WHERE session_id=${id}::uuid AND phase_type='rest'),
+            version=version+1
+          WHERE id=${id}::uuid AND user_id=${userId}::uuid AND status='running' AND version=${version}
+          RETURNING id
+        ), phase AS (
+          UPDATE session_phases p SET ended_at=${phaseEnd}, actual_seconds=p.planned_seconds
+          FROM changed WHERE p.session_id=changed.id AND p.position=${index}
+        ), event AS (
+          INSERT INTO session_events (session_id, user_id, client_event_id, event_type, occurred_at)
+          SELECT changed.id, ${userId}::uuid, gen_random_uuid(), 'completed', ${phaseEnd}::timestamptz FROM changed
+        )
+        SELECT id FROM changed
+      `;
       if (!completed[0]) continue;
-      await sql()`INSERT INTO session_events (session_id, user_id, client_event_id, event_type, occurred_at) VALUES (${id}::uuid, ${userId}::uuid, ${randomUUID()}::uuid, 'completed', ${phaseEnd})`;
       if (session.plan_occurrence_id) await invalidatePlanDayCache(userId);
       return;
     }
     const nextType = next.phase_type as string;
     const nextEnd = new Date(phaseEnd.getTime() + Number(next.planned_seconds) * 1000);
-    const advanced = await sql()`UPDATE focus_sessions SET current_phase=${nextType}, current_phase_index=${index + 1}, phase_started_at=${phaseEnd}, phase_target_end_at=${nextEnd}, version=version+1 WHERE id=${id}::uuid AND user_id=${userId}::uuid AND status='running' AND current_phase_index=${index} AND phase_target_end_at=${session.phase_target_end_at as Date} AND phase_target_end_at <= now() RETURNING id`;
-    if (!advanced[0]) continue;
-    await sql()`UPDATE session_phases SET started_at=${phaseEnd} WHERE id=${next.id as string}::uuid AND started_at IS NULL`;
-    await sql()`INSERT INTO session_events (session_id, user_id, client_event_id, event_type, occurred_at) VALUES (${id}::uuid, ${userId}::uuid, ${randomUUID()}::uuid, ${nextType === 'focus' ? 'focus_started' : 'rest_started'}, ${phaseEnd})`;
+    await sql()`
+      WITH changed AS (
+        UPDATE focus_sessions SET current_phase=${nextType}, current_phase_index=${index + 1}, phase_started_at=${phaseEnd}, phase_target_end_at=${nextEnd}, version=version+1
+        WHERE id=${id}::uuid AND user_id=${userId}::uuid AND status='running' AND version=${version}
+        RETURNING id
+      ), phase AS (
+        UPDATE session_phases p SET
+          ended_at=CASE WHEN p.position=${index} THEN ${phaseEnd}::timestamptz ELSE p.ended_at END,
+          actual_seconds=CASE WHEN p.position=${index} THEN p.planned_seconds ELSE p.actual_seconds END,
+          started_at=CASE WHEN p.position=${index} THEN p.started_at ELSE ${phaseEnd}::timestamptz END
+        FROM changed WHERE p.session_id=changed.id AND p.position IN (${index}, ${index + 1})
+      )
+      INSERT INTO session_events (session_id, user_id, client_event_id, event_type, occurred_at)
+      SELECT changed.id, ${userId}::uuid, gen_random_uuid(), ${nextType === 'focus' ? 'focus_started' : 'rest_started'}, ${phaseEnd}::timestamptz FROM changed
+    `;
   }
 }
 
+/** Changes the session and records its event together. Empty when the version moved on. */
+async function applySessionEvent(userId: string, id: string, input: SessionEventInput, now: Date) {
+  const { clientEventId, expectedVersion } = input;
+  if (input.eventType === 'pause') {
+    return sql()`
+      WITH changed AS (
+        UPDATE focus_sessions SET status='paused', paused_at=${now}, version=version+1
+        WHERE id=${id}::uuid AND user_id=${userId}::uuid AND version=${expectedVersion} AND status='running'
+        RETURNING id
+      )
+      INSERT INTO session_events (session_id, user_id, client_event_id, event_type, occurred_at)
+      SELECT changed.id, ${userId}::uuid, ${clientEventId}::uuid, 'pause', ${now}::timestamptz FROM changed
+      RETURNING id
+    `;
+  }
+  if (input.eventType === 'resume') {
+    return sql()`
+      WITH changed AS (
+        UPDATE focus_sessions SET status='running', paused_at=null,
+          phase_target_end_at=phase_target_end_at + GREATEST(interval '0', ${now}::timestamptz - paused_at),
+          total_paused_seconds=total_paused_seconds + GREATEST(0, round(extract(epoch FROM ${now}::timestamptz - paused_at)))::int,
+          version=version+1
+        WHERE id=${id}::uuid AND user_id=${userId}::uuid AND version=${expectedVersion} AND status='paused'
+        RETURNING id
+      )
+      INSERT INTO session_events (session_id, user_id, client_event_id, event_type, occurred_at)
+      SELECT changed.id, ${userId}::uuid, ${clientEventId}::uuid, 'resume', ${now}::timestamptz FROM changed
+      RETURNING id
+    `;
+  }
+  // Resuming shifts the target end by the paused time, so planned time minus the
+  // time left is the active time of the current phase, without pauses.
+  return sql()`
+    WITH active AS (
+      SELECT s.id, s.current_phase_index AS position, p.phase_type,
+        LEAST(p.planned_seconds, GREATEST(0, round(p.planned_seconds - extract(epoch FROM s.phase_target_end_at - COALESCE(s.paused_at, ${now}::timestamptz)))))::int AS elapsed
+      FROM focus_sessions s
+      LEFT JOIN session_phases p ON p.session_id=s.id AND p.position=s.current_phase_index
+      WHERE s.id=${id}::uuid AND s.user_id=${userId}::uuid AND s.version=${expectedVersion}
+    ), finished AS (
+      SELECT COALESCE(sum(p.actual_seconds) FILTER (WHERE p.phase_type='focus'), 0)::int AS focus,
+        COALESCE(sum(p.actual_seconds) FILTER (WHERE p.phase_type='rest'), 0)::int AS rest
+      FROM session_phases p JOIN active ON p.session_id=active.id AND p.position < active.position
+    ), changed AS (
+      UPDATE focus_sessions s SET status='cancelled', current_phase='finished', paused_at=null, phase_target_end_at=null, phase_started_at=null, ended_at=${now},
+        actual_focus_seconds=finished.focus + CASE WHEN active.phase_type='focus' THEN active.elapsed ELSE 0 END,
+        actual_rest_seconds=finished.rest + CASE WHEN active.phase_type='rest' THEN active.elapsed ELSE 0 END,
+        total_paused_seconds=s.total_paused_seconds + GREATEST(0, COALESCE(round(extract(epoch FROM ${now}::timestamptz - s.paused_at)), 0))::int,
+        version=s.version+1
+      FROM active CROSS JOIN finished
+      WHERE s.id=active.id AND s.version=${expectedVersion} AND s.status IN ('running','paused')
+      RETURNING s.id
+    ), phase AS (
+      UPDATE session_phases p SET ended_at=${now}, actual_seconds=active.elapsed
+      FROM active JOIN changed ON changed.id=active.id
+      WHERE p.session_id=active.id AND p.position=active.position
+    )
+    INSERT INTO session_events (session_id, user_id, client_event_id, event_type, occurred_at)
+    SELECT changed.id, ${userId}::uuid, ${clientEventId}::uuid, 'cancel', ${now}::timestamptz FROM changed
+    RETURNING id
+  `;
+}
+
 export async function submitSessionEvent(userId: string, id: string, input: SessionEventInput) {
-  const previous = await sql()`SELECT id FROM session_events WHERE user_id=${userId}::uuid AND client_event_id=${input.clientEventId}::uuid`;
-  if (previous[0]) return getFocusSession(userId, id);
+  const alreadyApplied = async () => Boolean((await sql()`SELECT id FROM session_events WHERE user_id=${userId}::uuid AND client_event_id=${input.clientEventId}::uuid`)[0]);
+  if (await alreadyApplied()) return getFocusSession(userId, id);
   await advanceDueSession(userId, id);
-  const rows = await sql()`SELECT * FROM focus_sessions WHERE id=${id}::uuid AND user_id=${userId}::uuid`;
+  const rows = await sql()`SELECT status, version, plan_occurrence_id FROM focus_sessions WHERE id=${id}::uuid AND user_id=${userId}::uuid`;
   const session = rows[0] as Record<string, unknown> | undefined;
   if (!session) notFound('SESSION_NOT_FOUND');
-  if (Number(session.version) !== input.expectedVersion) stale();
-  const now = new Date();
-  if (input.eventType === 'pause') {
-    if (session.status !== 'running') conflict('SESSION_NOT_RUNNING');
-    await sql()`UPDATE focus_sessions SET status='paused', paused_at=${now}, version=version+1 WHERE id=${id}::uuid AND version=${input.expectedVersion}`;
-  } else if (input.eventType === 'resume') {
-    if (session.status !== 'paused' || !session.paused_at) conflict('SESSION_NOT_PAUSED');
-    const delta = Math.max(0, Math.round((now.getTime() - new Date(session.paused_at as Date).getTime()) / 1000));
-    await sql()`UPDATE focus_sessions SET status='running', paused_at=null, phase_target_end_at=phase_target_end_at + (${delta} * interval '1 second'), total_paused_seconds=total_paused_seconds+${delta}, version=version+1 WHERE id=${id}::uuid AND version=${input.expectedVersion}`;
-  } else {
-    if (!['running', 'paused'].includes(session.status as string)) conflict('SESSION_TERMINAL');
-    await sql()`UPDATE focus_sessions SET status='cancelled', current_phase='finished', paused_at=null, phase_target_end_at=null, phase_started_at=null, ended_at=${now}, version=version+1 WHERE id=${id}::uuid AND version=${input.expectedVersion}`;
+  if (Number(session.version) !== input.expectedVersion) {
+    // The first copy of this event may have been applied since the check above.
+    if (await alreadyApplied()) return getFocusSession(userId, id);
+    stale();
   }
-  await sql()`INSERT INTO session_events (session_id, user_id, client_event_id, event_type, occurred_at) VALUES (${id}::uuid, ${userId}::uuid, ${input.clientEventId}::uuid, ${input.eventType === 'cancel' ? 'cancel' : input.eventType}, ${now})`;
+  if (input.eventType === 'pause' && session.status !== 'running') conflict('SESSION_NOT_RUNNING');
+  if (input.eventType === 'resume' && session.status !== 'paused') conflict('SESSION_NOT_PAUSED');
+  if (input.eventType === 'cancel' && !['running', 'paused'].includes(session.status as string)) conflict('SESSION_TERMINAL');
+  const applied = await applySessionEvent(userId, id, input, new Date());
+  if (!applied[0] && !(await alreadyApplied())) stale();
   if (input.eventType === 'cancel' && session.plan_occurrence_id) await invalidatePlanDayCache(userId);
   return getFocusSession(userId, id);
 }
@@ -412,6 +559,11 @@ export async function createPlan(userId: string, input: PlanInput) {
   return getPlan(userId, rows[0].id as string);
 }
 
+/**
+ * Replaces the plan's entries. Today's and later untouched items are rebuilt from the new entries.
+ * Items that were started, finished or skipped, and past items, are kept and linked to the matching
+ * new entry, so they are not created a second time.
+ */
 export async function updatePlan(userId: string, id: string, input: UpdatePlanInput) {
   const entryJson = JSON.stringify(input.entries);
   const rows = await sql()`
@@ -429,15 +581,21 @@ export async function updatePlan(userId: string, id: string, input: UpdatePlanIn
       WHERE id=${id}::uuid AND user_id=${userId}::uuid AND version=${input.version}
         AND (SELECT count(*) FROM supplied)=(SELECT count(*) FROM allowed)
       RETURNING id
-    ), purged_occurrences AS (
-      DELETE FROM plan_occurrences o USING changed c
-      WHERE o.plan_id=c.id AND o.state IN ('scheduled','unstarted')
+    ), replaceable AS (
+      SELECT o.id FROM plan_occurrences o JOIN changed c ON c.id=o.plan_id
+      WHERE o.state IN ('scheduled','unstarted')
         AND o.local_date >= (now() AT TIME ZONE ${input.timezone})::date
+        AND NOT EXISTS (
+          SELECT 1 FROM focus_sessions f WHERE f.plan_occurrence_id=o.id AND f.status<>'cancelled'
+        )
+    ), purged_occurrences AS (
+      DELETE FROM plan_occurrences o USING replaceable r WHERE o.id=r.id
       RETURNING o.id
     ), occurrence_barrier AS (
       SELECT count(*) AS purged_count FROM purged_occurrences
     ), deleted AS (
-      DELETE FROM weekly_plan_entries e USING changed c, occurrence_barrier WHERE e.plan_id=c.id RETURNING e.id
+      DELETE FROM weekly_plan_entries e USING changed c, occurrence_barrier WHERE e.plan_id=c.id
+      RETURNING e.id, e.template_id, e.weekday, e.position, e.local_start_time
     ), delete_barrier AS (
       SELECT count(*) AS deleted_count FROM deleted
     ), inserted AS (
@@ -445,7 +603,27 @@ export async function updatePlan(userId: string, id: string, input: UpdatePlanIn
       SELECT changed.id, allowed."templateId", allowed.weekday, allowed.position,
         allowed."localStartTime", allowed."plannedMinutesOverride"
       FROM changed CROSS JOIN delete_barrier CROSS JOIN allowed
-      RETURNING id
+      RETURNING id, template_id, weekday, position, local_start_time
+    ), same_time AS (
+      -- Same activity, weekday and start time.
+      SELECT d.id AS old_id, i.id AS new_id
+      FROM (SELECT *, row_number() OVER (PARTITION BY template_id, weekday, local_start_time ORDER BY position, id) AS n FROM deleted) d
+      JOIN (SELECT *, row_number() OVER (PARTITION BY template_id, weekday, local_start_time ORDER BY position, id) AS n FROM inserted) i
+        ON i.template_id=d.template_id AND i.weekday=d.weekday AND i.n=d.n
+        AND i.local_start_time IS NOT DISTINCT FROM d.local_start_time
+    ), new_time AS (
+      -- The rest: same activity and weekday, moved to another time. Paired in order.
+      SELECT d.id AS old_id, i.id AS new_id
+      FROM (SELECT *, row_number() OVER (PARTITION BY template_id, weekday ORDER BY local_start_time, position, id) AS n
+        FROM deleted WHERE id NOT IN (SELECT old_id FROM same_time)) d
+      JOIN (SELECT *, row_number() OVER (PARTITION BY template_id, weekday ORDER BY local_start_time, position, id) AS n
+        FROM inserted WHERE id NOT IN (SELECT new_id FROM same_time)) i
+        ON i.template_id=d.template_id AND i.weekday=d.weekday AND i.n=d.n
+    ), relinked AS (
+      UPDATE plan_occurrences o SET plan_entry_id=m.new_id
+      FROM (SELECT * FROM same_time UNION ALL SELECT * FROM new_time) m
+      WHERE o.plan_entry_id=m.old_id AND o.id NOT IN (SELECT id FROM replaceable)
+      RETURNING o.id
     )
     SELECT id FROM changed
   `;
@@ -467,7 +645,7 @@ export async function updatePlan(userId: string, id: string, input: UpdatePlanIn
 export async function getPlan(userId: string, id: string) {
   const plans = await sql()`SELECT id, name, timezone, is_active AS "isActive", version FROM weekly_plans WHERE id=${id}::uuid AND user_id=${userId}::uuid`;
   if (!plans[0]) notFound('PLAN_NOT_FOUND');
-  const entries = await sql()`SELECT id, template_id AS "templateId", weekday, position, local_start_time AS "localStartTime", planned_minutes_override AS "plannedMinutesOverride" FROM weekly_plan_entries WHERE plan_id=${id}::uuid ORDER BY weekday, position`;
+  const entries = await sql()`SELECT e.id, e.template_id AS "templateId", e.weekday, e.position, e.local_start_time AS "localStartTime", e.planned_minutes_override AS "plannedMinutesOverride" FROM weekly_plan_entries e JOIN activity_templates t ON t.id=e.template_id AND t.archived_at IS NULL WHERE e.plan_id=${id}::uuid ORDER BY e.weekday, e.position`;
   return { ...plans[0], entries };
 }
 
@@ -484,7 +662,7 @@ export async function listPlanOccurrences(userId: string, localDate: string) {
     JOIN activity_templates a ON a.id=e.template_id
     WHERE p.user_id=${userId}::uuid AND p.is_active
       AND e.weekday=EXTRACT(ISODOW FROM ${localDate}::date)::smallint
-      AND (a.owner_user_id=${userId}::uuid OR a.is_builtin=true)
+      AND a.archived_at IS NULL AND (a.owner_user_id=${userId}::uuid OR a.is_builtin=true)
     ON CONFLICT (plan_entry_id, local_date) WHERE plan_entry_id IS NOT NULL DO NOTHING
   `;
   return sql()`
@@ -536,7 +714,7 @@ async function queryCurrentPlanDay(userId: string, localDate: string) {
       JOIN weekly_plan_entries e ON e.plan_id=p.id
       JOIN activity_templates a ON a.id=e.template_id
       WHERE e.weekday=EXTRACT(ISODOW FROM ${localDate}::date)::smallint
-        AND (a.owner_user_id=${userId}::uuid OR a.is_builtin=true)
+        AND a.archived_at IS NULL AND (a.owner_user_id=${userId}::uuid OR a.is_builtin=true)
       ON CONFLICT (plan_entry_id, local_date) WHERE plan_entry_id IS NOT NULL DO NOTHING
       RETURNING id, local_date, timezone, local_start_time, planned_minutes,
         name_snapshot, icon_key_snapshot, state, template_id, created_at
@@ -577,6 +755,7 @@ async function queryCurrentPlanDay(userId: string, localDate: string) {
         ) ORDER BY e.weekday, e.position)
         FROM weekly_plan_entries e
         JOIN active p ON p.id=e.plan_id
+        JOIN activity_templates t ON t.id=e.template_id AND t.archived_at IS NULL
       ), '[]'::json) AS entries,
       COALESCE((
         SELECT json_agg(json_build_object(
@@ -648,4 +827,5 @@ export async function upsertDailyReview(userId: string, localDate: string, input
   return rows[0];
 }
 
-export function requestHash(value: unknown) { return createHash('sha256').update(JSON.stringify(value)).digest(); }
+// Hex, because Neon's HTTP driver does not round-trip a Buffer into bytea reliably.
+function requestHash(value: unknown) { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }

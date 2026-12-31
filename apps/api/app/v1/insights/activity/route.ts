@@ -1,3 +1,4 @@
+import { withRequestLogging } from '@/src/interfaces/http/request-logging';
 import { NextResponse } from 'next/server';
 
 import { getActivityInsights } from '@/src/application/mvp/mvp-service';
@@ -6,7 +7,7 @@ import { HttpProblem, problemResponse, requireAuthenticatedUser } from '@/src/in
 
 export const runtime = 'nodejs';
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   try {
     const user = await requireAuthenticatedUser(request);
     const params = new URL(request.url).searchParams;
@@ -27,3 +28,5 @@ export async function GET(request: Request) {
     return problemResponse(error);
   }
 }
+
+export const GET = withRequestLogging('/v1/insights/activity', handleGET);

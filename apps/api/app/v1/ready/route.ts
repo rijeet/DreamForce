@@ -1,3 +1,4 @@
+import { withRequestLogging } from '@/src/interfaces/http/request-logging';
 import { NextResponse } from 'next/server';
 
 import { createRedisClient } from '@/src/infrastructure/cache/redis';
@@ -5,7 +6,7 @@ import { createDatabaseClient } from '@/src/infrastructure/database/neon';
 
 export const runtime = 'nodejs';
 
-export async function GET() {
+async function handleGET() {
   const [database, redis] = await Promise.allSettled([
     Promise.resolve().then(() => createDatabaseClient()`SELECT 1`),
     Promise.resolve().then(() => createRedisClient().ping()),
@@ -20,3 +21,5 @@ export async function GET() {
     { status: ready ? 200 : 503 },
   );
 }
+
+export const GET = withRequestLogging('/v1/ready', handleGET);

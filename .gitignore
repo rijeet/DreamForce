@@ -22,4 +22,4 @@ ios/Pods/
 .idea/
 .vscode/
 *.iml
-
+.vercel/

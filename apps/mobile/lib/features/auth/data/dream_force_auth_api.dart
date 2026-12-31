@@ -6,47 +6,60 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
+import 'inspectable_http_client.dart';
+
 class DreamForceAuthApi {
   const DreamForceAuthApi();
 
-  static const termsAcceptedVersion = 'terms-v1-2026-11-14';
+  static const termsAcceptedVersion = 'terms-v2-2026-11-21';
   static const screenTimeConsentVersion = 'screen-time-sync-v1';
 
   static const _baseUrl = String.fromEnvironment(
     'API_BASE_URL',
     defaultValue: 'https://dream-force-backend.vercel.app',
   );
+  static final _client = InspectableHttpClient();
   static const _storage = FlutterSecureStorage();
   static const _accessKey = 'dream_force_access_token';
   static const _refreshKey = 'dream_force_refresh_token';
+  // Written before a refresh is sent. If the response is lost, repeating the
+  // request with the same value recovers the session the server already made.
+  static const _pendingRefreshKey = 'dream_force_pending_refresh_token';
   static const _timeout = Duration(seconds: 25);
   static const _refreshWindowCapSeconds = 60;
   static Future<void>? _refreshInFlight;
 
+  /// Changes when the server ends the saved session, so the app can show Login.
+  static final sessionEnded = ValueNotifier<int>(0);
+
   Future<void> exchangeGoogleIdToken(
     String idToken, {
     String? timezone,
-    required String termsVersion,
+    String? termsVersion,
     String? screenTimeConsentVersion,
   }) async {
     if (kDebugMode) await checkReadiness();
-    final requestBody = <String, String>{
-      'idToken': idToken,
-      'termsAcceptedVersion': termsVersion,
-    };
+    final requestBody = <String, String>{'idToken': idToken};
+    // Without a terms version the API logs in and never creates an account.
+    if (termsVersion != null) {
+      requestBody['termsAcceptedVersion'] = termsVersion;
+    }
     if (timezone != null) requestBody['timezone'] = timezone;
     if (screenTimeConsentVersion != null) {
       requestBody['screenTimeConsentVersion'] = screenTimeConsentVersion;
     }
     final response = await _send(
-      () => http.post(
+      () => _client.post(
         Uri.parse('$_baseUrl/v1/auth/google'),
         headers: const {'content-type': 'application/json'},
         body: jsonEncode(requestBody),
       ),
     );
     if (response.statusCode != 201) {
-      throw AuthApiException(_message(response.body, response.statusCode));
+      throw AuthApiException(
+        _message(response.body, response.statusCode),
+        code: _responseCode(response.body),
+      );
     }
     final decoded = _decodeObject(response.body);
     final tokens = decoded;
@@ -55,6 +68,7 @@ class DreamForceAuthApi {
         'The server response was incomplete. Please retry, and contact support if it continues. (INVALID_TOKEN_RESPONSE)',
       );
     }
+    await _storage.delete(key: _pendingRefreshKey);
     await _storage.write(
       key: _accessKey,
       value: tokens['accessToken'] as String,
@@ -65,9 +79,18 @@ class DreamForceAuthApi {
     );
   }
 
+  /// Records that the signed-in person agreed to the current Terms.
+  Future<void> acceptCurrentTerms() => request(
+    'PATCH',
+    '/v1/me',
+    body: {
+      'settings': {'termsAcceptedVersion': termsAcceptedVersion},
+    },
+  );
+
   Future<void> checkReadiness() async {
     final response = await _send(
-      () => http.get(Uri.parse('$_baseUrl/v1/ready')),
+      () => _client.get(Uri.parse('$_baseUrl/v1/ready')),
     );
     if (response.statusCode == 200) return;
     if (response.statusCode == 503) {
@@ -114,7 +137,8 @@ class DreamForceAuthApi {
       body: body,
       idempotencyKey: idempotencyKey,
     );
-    if (response.statusCode == 401) {
+    if (response.statusCode == 401 &&
+        _responseCode(response.body) != 'ACCOUNT_DELETED') {
       await _refreshIfNeeded(token);
       final refreshedToken = await _storage.read(key: _accessKey);
       if (refreshedToken == null) {
@@ -143,7 +167,10 @@ class DreamForceAuthApi {
       return retriedResponse;
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw AuthApiException(_message(response.body, response.statusCode));
+      throw AuthApiException(
+        _message(response.body, response.statusCode),
+        code: _responseCode(response.body),
+      );
     }
     return response;
   }
@@ -162,11 +189,11 @@ class DreamForceAuthApi {
     if (idempotencyKey != null) headers['idempotency-key'] = idempotencyKey;
     return _send(
       () => switch (method) {
-        'GET' => http.get(uri, headers: headers),
-        'POST' => http.post(uri, headers: headers, body: jsonEncode(body)),
-        'PATCH' => http.patch(uri, headers: headers, body: jsonEncode(body)),
-        'PUT' => http.put(uri, headers: headers, body: jsonEncode(body)),
-        'DELETE' => http.delete(uri, headers: headers),
+        'GET' => _client.get(uri, headers: headers),
+        'POST' => _client.post(uri, headers: headers, body: jsonEncode(body)),
+        'PATCH' => _client.patch(uri, headers: headers, body: jsonEncode(body)),
+        'PUT' => _client.put(uri, headers: headers, body: jsonEncode(body)),
+        'DELETE' => _client.delete(uri, headers: headers),
         _ => throw ArgumentError.value(method, 'method'),
       },
     );
@@ -226,23 +253,33 @@ class DreamForceAuthApi {
         'No saved refresh token is available. Sign in again. (REFRESH_TOKEN_MISSING)',
       );
     }
+    var nextToken = await _storage.read(key: _pendingRefreshKey);
+    if (nextToken == null || nextToken == refreshToken) {
+      nextToken = _newRefreshToken();
+      await _storage.write(key: _pendingRefreshKey, value: nextToken);
+    }
     final response = await _send(
-      () => http.post(
+      () => _client.post(
         Uri.parse('$_baseUrl/v1/auth/refresh'),
         headers: const {'content-type': 'application/json'},
-        body: jsonEncode({'refreshToken': refreshToken}),
+        body: jsonEncode({
+          'refreshToken': refreshToken,
+          'nextRefreshToken': nextToken,
+        }),
       ),
     );
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final responseCode = _responseCode(response.body);
       if (responseCode == 'REFRESH_TOKEN_INVALID' ||
-          responseCode == 'REFRESH_TOKEN_REPLAYED') {
+          responseCode == 'REFRESH_TOKEN_REPLAYED' ||
+          responseCode == 'ACCOUNT_UNAVAILABLE') {
         final latestRefreshToken = await _storage.read(key: _refreshKey);
         if (latestRefreshToken != null && latestRefreshToken != refreshToken) {
           return;
         }
         await clearSession();
-        throw const AuthApiException('Session expired. Sign in again.');
+        sessionEnded.value++;
+        throw const AuthApiException('Session expired. Log in again.');
       }
       final code = response.statusCode == 429
           ? 'REFRESH_RATE_LIMITED'
@@ -271,22 +308,33 @@ class DreamForceAuthApi {
       key: _accessKey,
       value: tokens['accessToken'] as String,
     );
+    await _storage.delete(key: _pendingRefreshKey);
+  }
+
+  static String _newRefreshToken() {
+    final random = Random.secure();
+    return base64Url
+        .encode(List<int>.generate(48, (_) => random.nextInt(256)))
+        .replaceAll('=', '');
   }
 
   Future<void> clearSession() async {
     await _storage.delete(key: _accessKey);
     await _storage.delete(key: _refreshKey);
+    await _storage.delete(key: _pendingRefreshKey);
   }
 
   Future<void> logout() async {
     final refreshToken = await _storage.read(key: _refreshKey);
+    // Set only when a refresh response was lost; the server may hold it as live.
+    final pendingToken = await _storage.read(key: _pendingRefreshKey);
     try {
-      if (refreshToken != null) {
+      for (final token in [?refreshToken, ?pendingToken]) {
         await _send(
-          () => http.post(
+          () => _client.post(
             Uri.parse('$_baseUrl/v1/auth/logout'),
             headers: const {'content-type': 'application/json'},
-            body: jsonEncode({'refreshToken': refreshToken}),
+            body: jsonEncode({'refreshToken': token}),
           ),
         );
       }
@@ -353,7 +401,7 @@ class DreamForceAuthApi {
     final suffix = fieldDetails.isEmpty ? '' : ' Details: $fieldDetails';
     return switch (code) {
       'INVALID_REQUEST' =>
-        'The sign-in request was rejected.$suffix (INVALID_REQUEST)',
+        'Some details were not accepted.$suffix (INVALID_REQUEST)',
       'GOOGLE_AUDIENCE_MISMATCH' => 'Google OAuth client IDs do not match. Use the same Web client ID in the app and Vercel. (GOOGLE_AUDIENCE_MISMATCH)',
       'GOOGLE_ISSUER_MISMATCH' => 'Google returned an unexpected token issuer. Check the backend GOOGLE_ISSUER setting. (GOOGLE_ISSUER_MISMATCH)',
       'GOOGLE_TOKEN_EXPIRED' =>
@@ -363,18 +411,28 @@ class DreamForceAuthApi {
       'GOOGLE_CODE_REJECTED' => 'Google rejected the authorization code. Check the OAuth client configuration. (GOOGLE_CODE_REJECTED)',
       'INVALID_API_RESPONSE' =>
         'The backend returned an invalid response. Check the Vercel deployment logs. (INVALID_API_RESPONSE)$suffix',
-      'INTERNAL_ERROR' => 'The backend failed while processing sign-in. Check Vercel logs and confirm required environment variables are set. (INTERNAL_ERROR)',
+      'INTERNAL_ERROR' => 'Something went wrong on the server. Try again in a moment. (INTERNAL_ERROR)',
       'SCREEN_TIME_SYNC_CONSENT_REQUIRED' => 'Enable screen-time sync consent in Insights before uploading this data. (SCREEN_TIME_SYNC_CONSENT_REQUIRED)',
-      'HTTP_429' =>
-        'Too many sign-in attempts. Wait a moment and retry. (HTTP_429)',
-      _ => 'Sign-in failed with HTTP $status ($code).$suffix',
+      'RATE_LIMITED' ||
+      'HTTP_429' => 'Too many attempts. Wait a few minutes and retry. ($code)',
+      'OPEN_SESSION_EXISTS' => 'Another session is already open. Finish or delete it first. (OPEN_SESSION_EXISTS)',
+      'VERSION_STALE' => 'This changed somewhere else. Review the latest version and try again. (VERSION_STALE)',
+      'PLAN_OCCURRENCE_UNAVAILABLE' || 'PLAN_OCCURRENCE_NOT_FOUND_OR_STARTED' =>
+        'This planned activity was already started, skipped, or removed. ($code)',
+      'PLAN_ACTIVITY_NOT_AVAILABLE' => 'An activity in this plan is no longer available. (PLAN_ACTIVITY_NOT_AVAILABLE)',
+      'SESSION_TERMINAL' ||
+      'SESSION_NOT_RUNNING' ||
+      'SESSION_NOT_PAUSED' => 'The session has already changed. ($code)',
+      'ACCOUNT_DELETED' => 'This account was deleted. (ACCOUNT_DELETED)',
+      _ => 'The request could not be completed. ($code)$suffix',
     };
   }
 }
 
 class AuthApiException implements Exception {
-  const AuthApiException(this.message);
+  const AuthApiException(this.message, {this.code});
   final String message;
+  final String? code;
 
   @override
   String toString() => message;

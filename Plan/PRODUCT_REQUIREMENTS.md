@@ -80,7 +80,7 @@ Priority: **P0** required for MVP; **P1** desirable for MVP; **Future** post-MVP
 
 ### 4.1 Account, identity, and profile
 
-- **P0** Standard users sign in through Google using OpenID Connect/OAuth authorization code with PKCE. Standard users have role `user` by default and the app must never collect or store a Google password. The Create account screen requires acknowledgement of the Privacy Policy and Terms and Conditions before enabling sign-in.
+- **P0** Standard users sign in through Google using OpenID Connect/OAuth authorization code with PKCE. Standard users have role `user` by default and the app must never collect or store a Google password. Login and Create account are separate flows. Login has no agreement step and never creates an account. Create account shows the full Terms and Conditions and Privacy Policy in the app (English and Bangla); **I agree** turns on at the end of the text and is required before Google sign-in. When the Terms version changes, a signed-in person reads and agrees once and stays signed in.
 - **P0** Admin accounts have role `admin` and are created only by a protected provisioning script with email and password. Store only an Argon2id password hash; do not offer public admin registration. Every admin route enforces role-based authorization and records sensitive actions in an audit log.
 - **P0** Backend maps a verified identity `(issuer, subject)` to an internal random UUID. Email is a contact/account attribute, not the primary database key.
 - **P0** Store a normalized email address for account recovery and customer support. Encrypt it at rest through managed database/storage encryption; restrict support access by role, require a support reason, and audit access. Never put email, tokens, or journal content in ordinary application logs.
@@ -111,7 +111,8 @@ Priority: **P0** required for MVP; **P1** desirable for MVP; **Future** post-MVP
 - **P0** Android: provide a persistent, user-visible ongoing notification for a running session if required by selected implementation; expose safe actions such as pause/resume/open app. Use the appropriate foreground-service type only where platform policy and actual feature behavior permit it. Do not launch an intrusive full-screen activity just to show a timer.
 - **P0** iOS: provide a Live Activity using ActivityKit/WidgetKit for supported devices and user settings. Start, update, and end it with the session; handle disabled/unavailable activities and stale content gracefully.
 - **P0** Show a concise, privacy-safe activity label and phase/time remaining. Do not show journal notes, email, or sensitive text on lock screens.
-- **P1** Local notifications when focus/rest phase changes, subject to user permission and OS delivery behavior. Do not promise exact second-level notifications.
+- **P1** Plan reminders are scheduled on the device for the next 14 days in `Asia/Dhaka`, and are cleared on logout.
+- **P1** Local notifications when focus/rest phase changes, including when the app is closed, subject to user permission and OS delivery behavior. Do not promise exact second-level notifications.
 - **P1** Keep the countdown moving across app backgrounding and device restart as reliably as supported. UI should derive remaining time from timestamps rather than counting callbacks.
 
 ### 4.4 Weekly plans
@@ -880,7 +881,7 @@ The active session is not a fifth tab. When a session is running and the user le
 
 **Purpose:** Explain the value, authenticate, collect only the profile details required to personalize the app, and set local preferences.
 
-**Layout:** Brand mark/title and one-sentence benefit at top; primary sign-in method(s) as large buttons; short privacy summary and links to terms/privacy; secondary “Already have an account? Sign in” only when relevant. After a successful sign-in, later launches restore the saved session without asking for Google again. Do not ask for gender or date of birth during account creation. Country and time zone are fixed.
+**Layout:** Brand mark/title and one-sentence benefit at top; primary sign-in method(s) as large buttons; short privacy summary and links to terms/privacy; Login is the default screen and links to Create account; Create account links back to Login. After a successful sign-in, later launches restore the saved session without asking for Google again. Do not ask for gender or date of birth during account creation. Country and time zone are fixed.
 
 **Actions:** Sign in, continue setup, change timezone/locale, open privacy notice. Authentication is handled by the identity provider SDK. Keep redirect/cancel behavior clear.
 

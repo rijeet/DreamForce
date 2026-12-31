@@ -1,3 +1,4 @@
+import { withRequestLogging } from '@/src/interfaces/http/request-logging';
 import { NextResponse } from 'next/server';
 
 import { getCurrentFocusSession } from '@/src/application/mvp/mvp-service';
@@ -5,7 +6,7 @@ import { problemResponse, requireAuthenticatedUser } from '@/src/interfaces/http
 
 export const runtime = 'nodejs';
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   try {
     const user = await requireAuthenticatedUser(request);
     return NextResponse.json(await getCurrentFocusSession(user.userId));
@@ -13,3 +14,5 @@ export async function GET(request: Request) {
     return problemResponse(error);
   }
 }
+
+export const GET = withRequestLogging('/v1/sessions/current', handleGET);

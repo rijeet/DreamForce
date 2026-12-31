@@ -6,7 +6,9 @@ export const healthResponseSchema = z.object({
 });
 
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
-export const CURRENT_TERMS_VERSION = 'terms-v1-2026-11-14';
+export const CURRENT_TERMS_VERSION = 'terms-v2-2026-11-21';
+// Installed builds still send the previous version when they sign in.
+export const ACCEPTED_TERMS_VERSIONS = ['terms-v1-2026-11-14', CURRENT_TERMS_VERSION] as const;
 export const SCREEN_TIME_CONSENT_VERSION = 'screen-time-sync-v1';
 
 export const timezoneSchema = z.string().min(1).max(64).refine((timezone) => {
@@ -18,10 +20,14 @@ export const timezoneSchema = z.string().min(1).max(64).refine((timezone) => {
   }
 }, 'Must be a valid IANA time zone');
 
+// Present: create the account if needed and record consent. Absent: log in to
+// an existing account only.
+const signInTermsSchema = z.enum(ACCEPTED_TERMS_VERSIONS).optional();
+
 export const googleAuthorizationCodeSchema = z.object({
   authorizationCode: z.string().min(1).max(4096),
   codeVerifier: z.string().min(43).max(128),
-  termsAcceptedVersion: z.literal(CURRENT_TERMS_VERSION),
+  termsAcceptedVersion: signInTermsSchema,
   screenTimeConsentVersion: z.literal(SCREEN_TIME_CONSENT_VERSION).optional(),
   timezone: timezoneSchema.optional(),
 });
@@ -29,7 +35,7 @@ export const googleAuthorizationCodeSchema = z.object({
 export const googleIdTokenSchema = z.object({
   idToken: z.string().min(20).max(8192),
   timezone: timezoneSchema.optional(),
-  termsAcceptedVersion: z.literal(CURRENT_TERMS_VERSION),
+  termsAcceptedVersion: signInTermsSchema,
   screenTimeConsentVersion: z.literal(SCREEN_TIME_CONSENT_VERSION).optional(),
 });
 
@@ -47,7 +53,12 @@ export const adminSignInSchema = z.object({
 
 export const refreshSessionSchema = z.object({
   refreshToken: z.string().min(32).max(512),
+  // Chosen and stored by the client before it sends the request, so a retry
+  // after a lost response can be recognised. Older builds omit it.
+  nextRefreshToken: z.string().min(43).max(512).optional(),
 });
+
+export const logoutSchema = refreshSessionSchema.pick({ refreshToken: true });
 
 export const sessionTokenResponseSchema = z.object({
   accessToken: z.string(),
@@ -163,10 +174,16 @@ export const updateSettingsSchema = z.object({
   weekStartsOn: z.number().int().min(1).max(7).optional(),
   screenTimeSyncEnabled: z.boolean().optional(),
   screenTimeConsentVersion: z.literal(SCREEN_TIME_CONSENT_VERSION).optional(),
+  termsAcceptedVersion: z.literal(CURRENT_TERMS_VERSION).optional(),
 }).refine(
   (settings) => settings.screenTimeSyncEnabled !== true || Boolean(settings.screenTimeConsentVersion),
   { path: ['screenTimeConsentVersion'], message: 'A consent version is required to enable screen-time sync.' },
 );
+
+export const updateMeSchema = z.object({
+  profile: updateProfileSchema.optional(),
+  settings: updateSettingsSchema.optional(),
+});
 
 export const activityTemplateSchema = z.object({
   name: z.string().trim().min(1).max(80),

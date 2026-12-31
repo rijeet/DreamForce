@@ -73,12 +73,76 @@ abstract final class SessionMedia {
     }
   }
 
-  static Future<void> alert(SessionNotice notice) async {
+  static Future<void> alert(SessionNotice notice, {required String key}) async {
     try {
       await _channel.invokeMethod<void>('alert', {
+        'key': key,
         'title': notice.title,
         'body': notice.body,
       });
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
+  /// Replaces the alarms for the ends of the remaining focus and rest blocks.
+  static Future<void> scheduleSessionAlerts(
+    List<PhaseBoundary> boundaries,
+  ) async {
+    try {
+      await _channel.invokeMethod<void>('scheduleSessionAlerts', {
+        'boundaries': [
+          for (final boundary in boundaries)
+            {
+              'key': boundary.key,
+              'title': boundary.notice.title,
+              'body': boundary.notice.body,
+              'atMillis': boundary.at.millisecondsSinceEpoch,
+            },
+        ],
+      });
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
+  /// Saves the account's choices on the phone, where closed-app alarms read them.
+  static Future<void> applyNotificationSettings({
+    bool phaseAlerts = true,
+    bool sound = true,
+    bool vibration = true,
+  }) async {
+    try {
+      await _channel.invokeMethod<void>('applyNotificationSettings', {
+        'phaseAlerts': phaseAlerts,
+        'sound': sound,
+        'vibration': vibration,
+      });
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
+  static Future<bool> canScheduleExactAlarms() async {
+    try {
+      return await _channel.invokeMethod<bool>('canScheduleExactAlarms') ??
+          true;
+    } on MissingPluginException {
+      return true;
+    } on PlatformException {
+      return true;
+    }
+  }
+
+  static Future<void> openExactAlarmSettings() async {
+    try {
+      await _channel.invokeMethod<void>('openExactAlarmSettings');
     } on MissingPluginException {
       return;
     } on PlatformException {

@@ -14,9 +14,9 @@ import 'package:dream_force/features/timer/domain/focus_session.dart';
 import 'package:dream_force/features/auth/data/dream_force_auth_api.dart';
 import 'package:dream_force/core/platform/session_media.dart';
 import 'package:dream_force/core/platform/session_notice.dart';
-import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:dream_force/core/presentation/notification_prompt.dart';
 
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
 enum _ShellPage {
@@ -78,6 +78,10 @@ class _AppShellState extends State<AppShell> {
   int? _mediaPhaseIndex;
   String? _mediaPhaseName;
   SessionStatus? _mediaStatus;
+  String? _alertSignature;
+  String? _startSignature;
+  String? _startKey;
+  var _startingChosen = false;
   var _transportBusy = false;
   var _notificationOfferStarted = false;
 
@@ -96,6 +100,8 @@ class _AppShellState extends State<AppShell> {
         '/v1/sessions/current',
       );
       final value = jsonDecode(response.body);
+      // No open session: drop alarms left from one that ended elsewhere.
+      if (value == null && mounted && _session == null) _syncAlerts(null);
       if (value is! Map<String, dynamic> || !mounted || _session != null) {
         return;
       }
@@ -162,6 +168,7 @@ class _AppShellState extends State<AppShell> {
       },
     );
     final body = jsonDecode(response.body) as Map<String, dynamic>;
+    if (!mounted) return;
     setState(() {
       _activities.add(
         ActivityDraft.seconds(
@@ -240,27 +247,50 @@ class _AppShellState extends State<AppShell> {
     ActivityDraft activity, {
     String? planOccurrenceId,
   }) async {
-    final response = await const DreamForceAuthApi().request(
-      'POST',
-      '/v1/sessions',
-      idempotencyKey: DreamForceAuthApi.newRequestId(),
-      body: {
-        'templateId': activity.templateId,
-        'name': activity.name,
-        'planOccurrenceId': planOccurrenceId,
-        'iconKey': activity.iconKey,
-        'category': activity.category,
-        'plannedMinutes': activity.plannedMinutes.clamp(1, 480),
-        'timezone': 'Asia/Dhaka',
-      },
-    );
+    final body = {
+      'templateId': activity.templateId,
+      'name': activity.name,
+      'planOccurrenceId': planOccurrenceId,
+      'iconKey': activity.iconKey,
+      'category': activity.category,
+      'plannedMinutes': activity.plannedMinutes.clamp(1, 480),
+      'timezone': 'Asia/Dhaka',
+    };
+    // Trying again after a lost reply reuses the key, so the server returns the
+    // session it already started instead of refusing a second one.
+    final signature = jsonEncode(body);
+    if (_startSignature != signature) {
+      _startSignature = signature;
+      _startKey = DreamForceAuthApi.newRequestId();
+    }
+    final http.Response response;
+    try {
+      response = await const DreamForceAuthApi().request(
+        'POST',
+        '/v1/sessions',
+        idempotencyKey: _startKey,
+        body: body,
+      );
+    } on AuthApiException catch (error) {
+      if (error.code != null && error.code != 'INTERNAL_ERROR') {
+        _startSignature = null;
+      }
+      rethrow;
+    }
+    _startSignature = null;
+    if (!mounted) return;
     final remote = jsonDecode(response.body) as Map<String, dynamic>;
+    if (remote['status'] == 'completed' || remote['status'] == 'cancelled') {
+      // The unanswered start did work, but that session is already over.
+      return _startSession(activity, planOccurrenceId: planOccurrenceId);
+    }
     final previous = _session;
     setState(() {
       _session = FocusSession(
         activity,
         remoteId: remote['id'] as String?,
         version: remote['version'] as int? ?? 1,
+        phaseIndex: remote['currentPhaseIndex'] as int? ?? 0,
         phaseTargetEndAt: DateTime.tryParse(
           remote['phaseTargetEndAt'] as String? ?? '',
         )?.toLocal(),
@@ -272,21 +302,48 @@ class _AppShellState extends State<AppShell> {
     previous?.dispose();
   }
 
+  Future<void> _startChosen(ActivityDraft activity) async {
+    if (_startingChosen) return;
+    _startingChosen = true;
+    try {
+      await _startSession(activity);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is AuthApiException
+                ? error.message
+                : 'Could not start this session.',
+          ),
+        ),
+      );
+    } finally {
+      _startingChosen = false;
+    }
+  }
+
   void _openReview(String localDate, {_ShellPage? returnPage}) => setState(() {
     _reviewDate = localDate;
     _reviewReturnPage = returnPage ?? _page;
     _page = _ShellPage.dailyReview;
   });
 
-  void _deleteSession() {
+  Future<void> _deleteSession() async {
     final session = _session;
+    if (session == null) return;
+    if (session.status != SessionStatus.completed) {
+      await session.cancel();
+      // It finished before the cancel arrived, so show the result instead.
+      if (session.status == SessionStatus.completed) return;
+    }
+    if (!mounted || !identical(_session, session)) return;
     _attachSessionMedia(null);
     setState(() {
-      if (session?.status != SessionStatus.completed) session?.cancel();
-      session?.dispose();
       _session = null;
       _planRefresh += 1;
     });
+    session.dispose();
   }
 
   void _attachSessionMedia(FocusSession? session) {
@@ -296,6 +353,7 @@ class _AppShellState extends State<AppShell> {
     _mediaPhaseIndex = session?.phaseIndex;
     _mediaPhaseName = session?.phaseName;
     _mediaStatus = session?.status;
+    _syncAlerts(session);
     if (session == null) {
       unawaited(SessionMedia.hide());
       return;
@@ -326,11 +384,24 @@ class _AppShellState extends State<AppShell> {
     _mediaPhaseIndex = session.phaseIndex;
     _mediaPhaseName = session.phaseName;
     _mediaStatus = session.status;
-    unawaited(_syncMedia(session, notice: notice));
+    _syncAlerts(session);
+    unawaited(
+      _syncMedia(
+        session,
+        notice: notice,
+        noticeKey: session.boundaryKey(previousIndex),
+      ),
+    );
   }
 
-  Future<void> _syncMedia(FocusSession session, {SessionNotice? notice}) async {
-    if (notice != null) await SessionMedia.alert(notice);
+  Future<void> _syncMedia(
+    FocusSession session, {
+    SessionNotice? notice,
+    String? noticeKey,
+  }) async {
+    if (notice != null && noticeKey != null) {
+      await SessionMedia.alert(notice, key: noticeKey);
+    }
     if (session.status == SessionStatus.completed ||
         session.status == SessionStatus.cancelled) {
       await SessionMedia.hide();
@@ -365,46 +436,32 @@ class _AppShellState extends State<AppShell> {
   }
 
   Future<void> _offerNotificationPermission() async {
-    if (defaultTargetPlatform != TargetPlatform.android) return;
     if (_notificationOfferStarted || !mounted) return;
+    _notificationOfferStarted = true;
     try {
-      await _askForSessionNotification();
+      final allowed = await offerNotifications(
+        context,
+        preferenceKey: 'session_notification_asked',
+        title: 'Show the running session?',
+        message: 'Dream Force can keep this session in the notification shade, with the time left and pause, and play a sound when a block finishes.',
+      );
+      final session = _mediaSession;
+      if (allowed && session != null) await _syncMedia(session);
     } catch (_) {
       // The in-app timer still runs if the permission prompt cannot be shown.
     }
   }
 
-  Future<void> _askForSessionNotification() async {
-    if (await SessionMedia.hasNotificationPermission() || !mounted) return;
-    final preferences = await SharedPreferences.getInstance();
-    if (preferences.getBool('session_notification_asked') == true || !mounted) {
-      return;
-    }
-    _notificationOfferStarted = true;
-    final enable = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Show the running session?'),
-        content: const Text(
-          'Dream Force can keep this session in the notification shade, with the time left and pause, and play a sound when a block finishes.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Not now'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Continue'),
-          ),
-        ],
-      ),
-    );
-    await preferences.setBool('session_notification_asked', true);
-    if (enable != true || !mounted) return;
-    final granted = await SessionMedia.requestNotificationPermission();
-    final session = _mediaSession;
-    if (granted && session != null) await _syncMedia(session);
+  /// Replaces the block-end alarms only when their times changed.
+  void _syncAlerts(FocusSession? session) {
+    final boundaries = session?.remainingBoundaries ?? const <PhaseBoundary>[];
+    final signature = [
+      for (final boundary in boundaries)
+        '${boundary.key}@${boundary.at.millisecondsSinceEpoch}',
+    ].join(',');
+    if (signature == _alertSignature) return;
+    _alertSignature = signature;
+    unawaited(SessionMedia.scheduleSessionAlerts(boundaries));
   }
 
   String _statusName(SessionStatus status) => switch (status) {
@@ -427,7 +484,7 @@ class _AppShellState extends State<AppShell> {
       activities: _activities,
       onBack: () => setState(() => _page = _ShellPage.today),
       onCreateActivity: () => setState(() => _page = _ShellPage.createActivity),
-      onStart: (activity) => _startSession(activity),
+      onStart: _startChosen,
     ),
     _ShellPage.createActivity => CreateActivityScreen(
       onBack: () => setState(() => _page = _ShellPage.chooseActivity),

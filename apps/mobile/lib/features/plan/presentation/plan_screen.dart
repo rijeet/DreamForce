@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:dream_force/core/platform/plan_reminder.dart';
-import 'package:dream_force/core/platform/session_media.dart';
+import 'package:dream_force/core/platform/plan_reminder_sync.dart';
+import 'package:dream_force/core/presentation/notification_prompt.dart';
 import 'package:dream_force/features/activities/domain/activity_draft.dart';
 import 'package:dream_force/features/auth/data/dream_force_auth_api.dart';
 import 'package:dream_force/features/plan/presentation/plan_occurrence_card.dart';
@@ -115,6 +115,8 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   Future<void> _loadOccurrences() async {
+    final date = _date(_selectedDate);
+    final viewingToday = _isToday(_selectedDate);
     final response = await _api.request(
       'GET',
       '/v1/plans/current?localDate=${_date(_selectedDate)}',
@@ -154,12 +156,39 @@ class _PlanScreenState extends State<PlanScreen> {
         .whereType<Map<String, dynamic>>()
         .map(Map<String, dynamic>.from)
         .toList();
-    if (_isToday(_selectedDate)) {
-      unawaited(
-        SessionMedia.schedulePlanReminders(
-          remindersForToday(_occurrences, DateTime.now()),
-        ),
+    if (viewingToday && mounted) {
+      unawaited(PlanReminderSync.schedule(body, date));
+    }
+  }
+
+  /// Rebuilds reminders after a change made while another day is selected.
+  Future<void> _refreshReminders() async {
+    if (_isToday(_selectedDate)) return;
+    try {
+      final today = _date(DateTime.now());
+      final response = await _api.request(
+        'GET',
+        '/v1/plans/current?localDate=$today',
       );
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (mounted) await PlanReminderSync.schedule(body, today);
+    } catch (_) {
+      // The plan itself is saved. Opening Today rebuilds the reminders.
+    }
+  }
+
+  Future<void> _offerReminders() async {
+    if (!mounted) return;
+    try {
+      await offerNotifications(
+        context,
+        preferenceKey: 'plan_notification_asked',
+        title: 'Remind you at planned times?',
+        message:
+            'Dream Force can notify you when a planned activity is due, even when the app is closed.',
+      );
+    } catch (_) {
+      // The plan works without reminders.
     }
   }
 
@@ -217,12 +246,17 @@ class _PlanScreenState extends State<PlanScreen> {
           .map(Map<String, dynamic>.from)
           .toList();
       await _loadOccurrences();
+      unawaited(_refreshReminders());
     } catch (error) {
       _error = error is AuthApiException
           ? error.message
           : 'Could not save your weekly plan.';
     }
     if (mounted) setState(() => _saving = false);
+    if (_error == null &&
+        entries.any((entry) => entry['localStartTime'] != null)) {
+      unawaited(_offerReminders());
+    }
   }
 
   Future<void> _addActivity() async {
@@ -494,13 +528,18 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   Future<void> _skip(Map<String, dynamic> occurrence) async {
+    final day = _selectedDate;
     try {
       await _api.request(
         'PATCH',
         '/v1/plan-occurrences/${occurrence['id']}',
         body: {'state': 'skipped'},
       );
+      if (!_isToday(day)) {
+        await PlanReminderSync.rememberSkip(_date(day), occurrence);
+      }
       await _loadOccurrences();
+      unawaited(_refreshReminders());
       if (mounted) setState(() {});
     } catch (error) {
       if (mounted) {

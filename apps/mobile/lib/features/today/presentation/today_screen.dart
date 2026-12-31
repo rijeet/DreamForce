@@ -1,8 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:dream_force/core/platform/plan_reminder.dart';
-import 'package:dream_force/core/platform/session_media.dart';
+import 'package:dream_force/core/platform/plan_reminder_sync.dart';
 import 'package:dream_force/features/activities/domain/activity_draft.dart';
 import 'package:dream_force/features/auth/data/dream_force_auth_api.dart';
 import 'package:dream_force/features/plan/presentation/plan_occurrence_card.dart';
@@ -27,7 +26,7 @@ class TodayScreen extends StatefulWidget {
   final Future<void> Function(ActivityDraft activity, String occurrenceId)
   onStartActivity;
   final FocusSession? session;
-  final VoidCallback onDeleteSession;
+  final Future<void> Function() onDeleteSession;
   final VoidCallback onReviewToday;
   final bool active;
   final int refreshToken;
@@ -86,20 +85,18 @@ class _TodayScreenState extends State<TodayScreen> {
       });
     }
     try {
+      final today = _today();
       final response = await _api.request(
         'GET',
-        '/v1/plans/current?localDate=${_today()}',
+        '/v1/plans/current?localDate=$today',
       );
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       final occurrences = (body['occurrences'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(Map<String, dynamic>.from)
           .toList();
-      unawaited(
-        SessionMedia.schedulePlanReminders(
-          remindersForToday(occurrences, DateTime.now()),
-        ),
-      );
+      // After logout this screen is gone and its reminders must stay cleared.
+      if (mounted) unawaited(PlanReminderSync.schedule(body, today));
       if (mounted) {
         setState(() {
           _occurrences = occurrences;

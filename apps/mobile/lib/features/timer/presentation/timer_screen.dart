@@ -1,10 +1,47 @@
+import 'dart:async';
+
+import 'package:dream_force/features/auth/data/dream_force_auth_api.dart';
 import 'package:dream_force/features/timer/domain/focus_session.dart';
 import 'package:material_ui/material_ui.dart';
 
-class TimerScreen extends StatelessWidget {
+class TimerScreen extends StatefulWidget {
   const TimerScreen({required this.session, required this.onDelete, super.key});
   final FocusSession session;
-  final VoidCallback onDelete;
+
+  /// Completes once the session is cancelled, or throws and leaves it open.
+  final Future<void> Function() onDelete;
+
+  @override
+  State<TimerScreen> createState() => _TimerScreenState();
+}
+
+class _TimerScreenState extends State<TimerScreen> {
+  var _deleting = false;
+
+  FocusSession get session => widget.session;
+
+  Future<void> _delete() async {
+    setState(() => _deleting = true);
+    try {
+      await widget.onDelete();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'The session was not deleted. ${error is AuthApiException ? error.message : 'Check your connection.'}',
+          ),
+          action: SnackBarAction(label: 'Retry', onPressed: _retryDelete),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
+  void _retryDelete() {
+    if (mounted && !_deleting) unawaited(_delete());
+  }
 
   String _time(int seconds) {
     if (seconds >= 3600) {
@@ -116,19 +153,23 @@ class TimerScreen extends StatelessWidget {
           if (session.status == SessionStatus.running ||
               session.status == SessionStatus.paused)
             FilledButton(
-              onPressed: () async {
-                try {
-                  await session.togglePause();
-                } catch (error) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Could not sync timer action: $error'),
-                      ),
-                    );
-                  }
-                }
-              },
+              onPressed: _deleting
+                  ? null
+                  : () async {
+                      try {
+                        await session.togglePause();
+                      } catch (error) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Could not sync timer action: $error',
+                              ),
+                            ),
+                          );
+                        }
+                      }
+                    },
               child: Text(
                 session.status == SessionStatus.running
                     ? 'Pause session'
@@ -140,30 +181,32 @@ class TimerScreen extends StatelessWidget {
             style: OutlinedButton.styleFrom(
               foregroundColor: Theme.of(context).colorScheme.error,
             ),
-            onPressed: () async {
-              final accepted = await showDialog<bool>(
-                context: context,
-                builder: (context) => AlertDialog(
-                  title: const Text('Delete session?'),
-                  content: const Text(
-                    'This cancels the current session. Elapsed time is kept in history.',
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(context, false),
-                      child: const Text('Keep session'),
-                    ),
-                    FilledButton(
-                      onPressed: () => Navigator.pop(context, true),
-                      child: const Text('Delete session'),
-                    ),
-                  ],
-                ),
-              );
-              if (accepted ?? false) onDelete();
-            },
+            onPressed: _deleting
+                ? null
+                : () async {
+                    final accepted = await showDialog<bool>(
+                      context: context,
+                      builder: (context) => AlertDialog(
+                        title: const Text('Delete session?'),
+                        content: const Text(
+                          'This cancels the current session. Elapsed time is kept in history.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(context, false),
+                            child: const Text('Keep session'),
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(context, true),
+                            child: const Text('Delete session'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if ((accepted ?? false) && mounted) await _delete();
+                  },
             icon: const Icon(Icons.delete_outline),
-            label: const Text('Delete session'),
+            label: Text(_deleting ? 'Deleting…' : 'Delete session'),
           ),
           const SizedBox(height: 4),
           Text(

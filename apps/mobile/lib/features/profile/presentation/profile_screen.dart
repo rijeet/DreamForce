@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dream_force/features/auth/data/dream_force_auth_api.dart';
+import 'package:dream_force/features/auth/domain/legal_content.dart';
 import 'package:dream_force/features/auth/presentation/auth_gate.dart';
+import 'package:dream_force/features/auth/presentation/legal_reader_screen.dart';
 import 'package:dream_force/features/profile/domain/deletion_countdown.dart';
 import 'package:dream_force/features/profile/domain/profile_options.dart';
+import 'package:dream_force/features/profile/presentation/notification_settings_card.dart';
 import 'package:material_ui/material_ui.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -33,6 +36,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String? _city;
   String? _profession;
   DateTime? _deletionDueAt;
+  Map<String, dynamic>? _profile;
   Timer? _deletionClock;
   var _deleting = false;
   var _finishingDeletion = false;
@@ -90,6 +94,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
               title: Text('Appearance'),
               subtitle: Text('System theme'),
             ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.description_outlined),
+              title: const Text('Terms and Conditions'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _openLegal('Terms and Conditions', termsDocument),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.privacy_tip_outlined),
+              title: const Text('Privacy Policy'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _openLegal('Privacy Policy', privacyDocument),
+            ),
             if (_loaded) ...[
               const Divider(height: 1),
               if (_deletionDueAt == null)
@@ -108,6 +126,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ],
         ),
       ),
+      if (_profile != null) ...[
+        const SizedBox(height: 12),
+        NotificationSettingsCard(profile: _profile!),
+      ],
       const SizedBox(height: 12),
       Card(
         child: ListTile(
@@ -119,6 +141,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
     ],
   );
+
+  void _openLegal(String title, Map<LegalLanguage, LegalDocument> document) {
+    unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => LegalReaderScreen(title: title, documents: [document]),
+        ),
+      ),
+    );
+  }
 
   Widget _summary() => Column(
     children: [
@@ -309,10 +341,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   void _applyProfile(Map<String, dynamic> profile) {
-    final displayName = profile['displayName'];
-    if (displayName is String && displayName.trim().isNotEmpty) {
-      _displayName.text = displayName.trim();
-    }
+    _profile = profile;
+    _displayName.text = (profile['displayName'] as String? ?? '').trim();
     _gender = knownChoice(profileGenders, profile['gender']);
     _birthDate = _parseDate(profile['dateOfBirth']);
     _city = knownDistrict(profile['city']);

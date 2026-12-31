@@ -84,6 +84,7 @@ Fill the new, untracked file:
 | `JWT_ACCESS_TOKEN_TTL_SECONDS` | Choose locally | Optional; access-token lifetime in seconds (300–3600 / 5–60 minutes; default 900 / 15 minutes) |
 | `JWT_REFRESH_TOKEN_TTL_DAYS` | Choose locally | Optional; sliding refresh-token inactivity window in days (30–365; default 30; extended on every successful rotation) |
 | `ADMIN_SESSION_SECRET` | Generate locally | Independent random 32+ character secret |
+| `CRON_SECRET` | Generate locally | Random 16+ character secret. Vercel Cron sends it to `/v1/jobs/cleanup`, which runs daily; without it the job is rejected |
 
 Generate the two application secrets in PowerShell:
 

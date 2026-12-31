@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dream_force/core/platform/session_notice.dart';
 import 'package:dream_force/features/activities/domain/activity_draft.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:dream_force/features/auth/data/dream_force_auth_api.dart';
@@ -43,6 +44,7 @@ class FocusSession extends ChangeNotifier {
   SessionStatus status;
   DateTime? pausedAt;
   var _syncingRemote = false;
+  var _disposed = false;
   DateTime? _lastRemoteSyncAt;
   List<SessionPhase> get _phases {
     if (activity.plannedSeconds == 90 * 60) {
@@ -68,6 +70,12 @@ class FocusSession extends ChangeNotifier {
       .where((phase) => phase.name == 'Focus')
       .length;
   int get cycleCount => _phases.where((phase) => phase.name == 'Focus').length;
+  int get restCount => _phases.length - cycleCount;
+  int get plannedFocusSeconds => _plannedSeconds('Focus');
+  int get plannedRestSeconds => _plannedSeconds('Rest');
+  int _plannedSeconds(String name) => _phases
+      .where((phase) => phase.name == name)
+      .fold(0, (total, phase) => total + phase.seconds);
   SessionPhase? get nextPhase =>
       phaseIndex + 1 < _phases.length ? _phases[phaseIndex + 1] : null;
   int get remainingSeconds =>
@@ -88,6 +96,35 @@ class FocusSession extends ChangeNotifier {
   double get progress => status == SessionStatus.completed
       ? 1
       : 1 - remainingSeconds / _phases[phaseIndex].seconds;
+
+  String boundaryKey(int index) =>
+      '${remoteId ?? startedAt.millisecondsSinceEpoch}:$index';
+
+  /// Ends of the current and later blocks. Empty unless the session is running.
+  List<PhaseBoundary> get remainingBoundaries {
+    if (status != SessionStatus.running) return const [];
+    final boundaries = <PhaseBoundary>[];
+    var end = _phaseEndsAt;
+    for (var index = phaseIndex; index < _phases.length; index++) {
+      if (index > phaseIndex) {
+        end = end.add(Duration(seconds: _phases[index].seconds));
+      }
+      final last = index == _phases.length - 1;
+      final notice = SessionNotice.forTransition(
+        previousPhase: _phases[index].name,
+        previousPhaseIndex: index,
+        previousStatus: 'running',
+        phaseIndex: last ? index : index + 1,
+        status: last ? 'completed' : 'running',
+      );
+      if (notice == null) continue;
+      boundaries.add(
+        PhaseBoundary(key: boundaryKey(index), notice: notice, at: end),
+      );
+    }
+    return boundaries;
+  }
+
   void _advance() {
     if (status != SessionStatus.running) {
       final lastSync = _lastRemoteSyncAt;
@@ -111,7 +148,9 @@ class FocusSession extends ChangeNotifier {
       return;
     }
     phaseIndex++;
-    _phaseEndsAt = DateTime.now().add(
+    // Counted from the planned end, like the server, so a phone that slept
+    // through the boundary does not start the next block late.
+    _phaseEndsAt = _phaseEndsAt.add(
       Duration(seconds: _phases[phaseIndex].seconds),
     );
     notifyListeners();
@@ -123,51 +162,55 @@ class FocusSession extends ChangeNotifier {
     _syncingRemote = true;
     _lastRemoteSyncAt = DateTime.now();
     try {
-      final response = await const DreamForceAuthApi().request(
-        'GET',
-        '/v1/sessions/$remoteId',
-      );
-      final snapshot = jsonDecode(response.body) as Map<String, dynamic>;
-      final remoteStatus = snapshot['status'] as String?;
-      final remotePhaseIndex = snapshot['currentPhaseIndex'] as int?;
-      final target = snapshot['phaseTargetEndAt'] as String?;
-      if (remotePhaseIndex != null &&
-          remotePhaseIndex >= 0 &&
-          remotePhaseIndex < _phases.length) {
-        phaseIndex = remotePhaseIndex;
-      }
-      if (target != null) _phaseEndsAt = DateTime.parse(target).toLocal();
-      _remoteVersion = snapshot['version'] as int? ?? _remoteVersion;
-      switch (remoteStatus) {
-        case 'running':
-          status = SessionStatus.running;
-          pausedAt = null;
-          break;
-        case 'paused':
-          status = SessionStatus.paused;
-          final remotePausedAt = snapshot['pausedAt'] as String?;
-          if (remotePausedAt != null) {
-            pausedAt = DateTime.parse(remotePausedAt).toLocal();
-          }
-          break;
-        case 'completed':
-          status = SessionStatus.completed;
-          pausedAt = null;
-          _ticker.cancel();
-          break;
-        case 'cancelled':
-          status = SessionStatus.cancelled;
-          pausedAt = null;
-          _ticker.cancel();
-          break;
-      }
-      notifyListeners();
+      await _fetchSnapshot();
     } catch (_) {
       // Keep the local timer responsive; a later boundary or explicit refresh
       // can reconcile the session with the server.
     } finally {
       _syncingRemote = false;
     }
+  }
+
+  Future<void> _fetchSnapshot() async {
+    final response = await const DreamForceAuthApi().request(
+      'GET',
+      '/v1/sessions/$remoteId',
+    );
+    final snapshot = jsonDecode(response.body) as Map<String, dynamic>;
+    final remoteStatus = snapshot['status'] as String?;
+    final remotePhaseIndex = snapshot['currentPhaseIndex'] as int?;
+    final target = snapshot['phaseTargetEndAt'] as String?;
+    if (remotePhaseIndex != null &&
+        remotePhaseIndex >= 0 &&
+        remotePhaseIndex < _phases.length) {
+      phaseIndex = remotePhaseIndex;
+    }
+    if (target != null) _phaseEndsAt = DateTime.parse(target).toLocal();
+    _remoteVersion = snapshot['version'] as int? ?? _remoteVersion;
+    switch (remoteStatus) {
+      case 'running':
+        status = SessionStatus.running;
+        pausedAt = null;
+        break;
+      case 'paused':
+        status = SessionStatus.paused;
+        final remotePausedAt = snapshot['pausedAt'] as String?;
+        if (remotePausedAt != null) {
+          pausedAt = DateTime.parse(remotePausedAt).toLocal();
+        }
+        break;
+      case 'completed':
+        status = SessionStatus.completed;
+        pausedAt = null;
+        _ticker.cancel();
+        break;
+      case 'cancelled':
+        status = SessionStatus.cancelled;
+        pausedAt = null;
+        _ticker.cancel();
+        break;
+    }
+    notifyListeners();
   }
 
   Future<void> togglePause() async {
@@ -198,7 +241,7 @@ class FocusSession extends ChangeNotifier {
           (jsonDecode(response.body) as Map<String, dynamic>)['version']
               as int? ??
           _remoteVersion + 1;
-    } catch (_) {
+    } catch (error) {
       if (wasRunning) {
         status = SessionStatus.running;
         pausedAt = null;
@@ -209,34 +252,62 @@ class FocusSession extends ChangeNotifier {
       }
       if (previousPausedAt != null && !wasRunning) pausedAt = previousPausedAt;
       notifyListeners();
+      // The session changed elsewhere; show what the server has.
+      if (error is AuthApiException && error.code == 'VERSION_STALE') {
+        unawaited(_syncRemoteSnapshot());
+      }
       rethrow;
     }
   }
 
+  bool get _isOpen =>
+      status == SessionStatus.running || status == SessionStatus.paused;
+
+  /// Cancels on the server first. Throws, leaving the session open, on failure.
   Future<void> cancel() async {
-    if (remoteId != null &&
-        (status == SessionStatus.running || status == SessionStatus.paused)) {
-      final response = await const DreamForceAuthApi().request(
-        'POST',
-        '/v1/sessions/$remoteId/events',
-        body: {
-          'clientEventId': DreamForceAuthApi.newRequestId(),
-          'eventType': 'cancel',
-          'expectedVersion': _remoteVersion,
-        },
-      );
-      _remoteVersion =
-          (jsonDecode(response.body) as Map<String, dynamic>)['version']
-              as int? ??
-          _remoteVersion + 1;
+    if (remoteId != null && _isOpen) {
+      try {
+        await _sendCancel();
+      } on AuthApiException catch (error) {
+        if (error.code != 'VERSION_STALE' && error.code != 'SESSION_TERMINAL') {
+          rethrow;
+        }
+        // A block ended, or an earlier cancel arrived but its reply was lost.
+        await _fetchSnapshot();
+        if (_isOpen) await _sendCancel();
+      }
+      if (!_isOpen) return;
     }
     status = SessionStatus.cancelled;
     _ticker.cancel();
     notifyListeners();
   }
 
+  Future<void> _sendCancel() async {
+    final response = await const DreamForceAuthApi().request(
+      'POST',
+      '/v1/sessions/$remoteId/events',
+      body: {
+        'clientEventId': DreamForceAuthApi.newRequestId(),
+        'eventType': 'cancel',
+        'expectedVersion': _remoteVersion,
+      },
+    );
+    _remoteVersion =
+        (jsonDecode(response.body) as Map<String, dynamic>)['version']
+            as int? ??
+        _remoteVersion + 1;
+  }
+
+  // Replies can arrive after the screen has let go of this session.
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
   @override
   void dispose() {
+    _disposed = true;
     _ticker.cancel();
     super.dispose();
   }

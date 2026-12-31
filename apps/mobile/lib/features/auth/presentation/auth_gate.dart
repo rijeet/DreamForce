@@ -2,7 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:dream_force/core/platform/plan_reminder_sync.dart';
+import 'package:dream_force/core/platform/session_media.dart';
+import 'package:dream_force/features/auth/domain/legal_content.dart';
+import 'package:dream_force/features/auth/presentation/account_screens.dart';
+import 'package:dream_force/features/auth/presentation/legal_reader_screen.dart';
 import 'package:dream_force/features/profile/domain/profile_options.dart';
+import 'package:dream_force/features/profile/presentation/notification_settings_card.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -35,15 +41,47 @@ class _AuthGateState extends State<AuthGate> {
   var _screenTimeSyncConsent = false;
   var _googleReady = false;
   var _canRetryRestore = false;
+  var _creatingAccount = false;
+  var _needsTerms = false;
+  var _savingTerms = false;
+
   @override
   void initState() {
     super.initState();
+    DreamForceAuthApi.sessionEnded.addListener(_onSessionEnded);
     unawaited(_restore());
+  }
+
+  @override
+  void dispose() {
+    DreamForceAuthApi.sessionEnded.removeListener(_onSessionEnded);
+    super.dispose();
+  }
+
+  /// The server ended the session while the app was in use.
+  void _onSessionEnded() {
+    if (!mounted || _user == null) return;
+    unawaited(_clearReminders());
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    setState(() {
+      _user = null;
+      _needsTerms = false;
+      _creatingAccount = false;
+      _error = 'Session expired. Log in again.';
+    });
+  }
+
+  // The next person on this phone must not see the previous person's plan.
+  Future<void> _clearReminders() async {
+    await SessionMedia.scheduleSessionAlerts(const []);
+    await PlanReminderSync.clear();
+    await SessionMedia.applyNotificationSettings();
   }
 
   Future<void> _restore() async {
     try {
       _canRetryRestore = false;
+      _error = null;
       final api = const DreamForceAuthApi();
       if (await api.hasSession()) {
         if (kDebugMode) await api.checkReadiness();
@@ -57,32 +95,31 @@ class _AuthGateState extends State<AuthGate> {
             'The saved account could not be restored. Sign in again.',
           );
         }
-        if (profile['termsAcceptedVersion'] !=
-            DreamForceAuthApi.termsAcceptedVersion) {
-          await api.clearSession();
-          _error = 'Please review and accept the current Terms and Privacy notice to continue.';
-        } else {
-          _user = SignedInUser(
-            email,
-            profile['displayName'] as String?,
-            profile['avatarUrl'] as String?,
-          );
-          if (profile['country'] != profileCountry ||
-              profile['timezone'] != profileTimezone) {
-            try {
-              await api.request(
-                'PATCH',
-                '/v1/me',
-                body: {
-                  'profile': {
-                    'country': profileCountry,
-                    'timezone': profileTimezone,
-                  },
+        // An older agreement keeps the session; the person reads the new text once.
+        _needsTerms =
+            profile['termsAcceptedVersion'] !=
+            DreamForceAuthApi.termsAcceptedVersion;
+        unawaited(applyProfileNotifications(profile));
+        _user = SignedInUser(
+          email,
+          profile['displayName'] as String?,
+          profile['avatarUrl'] as String?,
+        );
+        if (profile['country'] != profileCountry ||
+            profile['timezone'] != profileTimezone) {
+          try {
+            await api.request(
+              'PATCH',
+              '/v1/me',
+              body: {
+                'profile': {
+                  'country': profileCountry,
+                  'timezone': profileTimezone,
                 },
-              );
-            } catch (_) {
-              // A restored session stays usable if only the fixed profile fields fail to sync.
-            }
+              },
+            );
+          } catch (_) {
+            // A restored session stays usable if only the fixed profile fields fail to sync.
           }
         }
       }
@@ -91,9 +128,14 @@ class _AuthGateState extends State<AuthGate> {
           ? error.message
           : 'Could not restore sign-in. Check the network, then retry. (${_safeError(error)})';
       try {
+        if (error is AuthApiException && error.code == 'ACCOUNT_DELETED') {
+          _error = 'This account was deleted.';
+          await const DreamForceAuthApi().clearSession();
+        }
         _canRetryRestore = await const DreamForceAuthApi().hasSession();
       } catch (_) {
-        _canRetryRestore = false;
+        // Secure storage can fail briefly. Keep the saved login and offer Retry.
+        _canRetryRestore = true;
       }
     }
     if (mounted) {
@@ -115,7 +157,10 @@ class _AuthGateState extends State<AuthGate> {
       );
       return;
     }
-    setState(() => _signingIn = true);
+    setState(() {
+      _signingIn = true;
+      _error = null;
+    });
     try {
       await _ensureGoogle();
       final account = await GoogleSignIn.instance.authenticate();
@@ -127,22 +172,39 @@ class _AuthGateState extends State<AuthGate> {
       }
       await const DreamForceAuthApi().exchangeGoogleIdToken(
         idToken,
-        termsVersion: DreamForceAuthApi.termsAcceptedVersion,
-        screenTimeConsentVersion: _screenTimeSyncConsent
+        termsVersion: _creatingAccount
+            ? DreamForceAuthApi.termsAcceptedVersion
+            : null,
+        screenTimeConsentVersion: _creatingAccount && _screenTimeSyncConsent
             ? DreamForceAuthApi.screenTimeConsentVersion
             : null,
       );
-      if (mounted) {
-        setState(
-          () => _user = SignedInUser(
-            account.email,
-            account.displayName,
-            account.photoUrl,
-          ),
-        );
-      }
+      if (!mounted) return;
+      setState(() {
+        _loading = true;
+        _creatingAccount = false;
+        _termsAccepted = false;
+        _screenTimeSyncConsent = false;
+      });
+      await _restore();
     } on AuthApiException catch (error) {
-      if (mounted) setState(() => _error = error.message);
+      if (!mounted) return;
+      if (error.code == 'ACCOUNT_NOT_FOUND') {
+        await _forgetGoogleAccount();
+        if (!mounted) return;
+        setState(() {
+          _creatingAccount = true;
+          _error = 'No Dream Force account uses this Google account yet. Read the Terms to create one, or log in with another Google account.';
+        });
+        return;
+      }
+      setState(() => _error = error.message);
+    } on GoogleSignInException catch (error) {
+      if (!mounted || error.code == GoogleSignInExceptionCode.canceled) return;
+      setState(
+        () => _error =
+            'Google sign-in could not finish. Check the Android package name and SHA-1 registration, Web client ID, and network. (${_safeError(error)})',
+      );
     } catch (error) {
       if (mounted) {
         setState(
@@ -157,26 +219,80 @@ class _AuthGateState extends State<AuthGate> {
     }
   }
 
-  Future<void> _logout() async {
-    setState(() => _loading = true);
-    try {
-      await const DreamForceAuthApi().logout();
-    } catch (error) {
-      _error =
-          'Local session cleared; server logout could not be confirmed. (${_safeError(error)})';
-      await const DreamForceAuthApi().clearSession();
-    }
+  Future<void> _forgetGoogleAccount() async {
     try {
       if (_serverClientId.isNotEmpty) {
         await _ensureGoogle();
         await GoogleSignIn.instance.signOut();
       }
     } catch (_) {
-      // Dream Force credentials are already cleared; Google sign-out is best effort.
+      // Google sign-out is best effort; Dream Force credentials are separate.
     }
+  }
+
+  Future<void> _readTerms() async {
+    final agreed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (context) => LegalReaderScreen(
+          title: 'Terms and Privacy',
+          documents: const [termsDocument, privacyDocument],
+          onAgree: () => Navigator.pop(context, true),
+        ),
+      ),
+    );
+    if (agreed != true || !mounted) return;
+    setState(() {
+      _termsAccepted = true;
+      _creatingAccount = true;
+      _error = null;
+    });
+  }
+
+  Future<void> _acceptUpdatedTerms() async {
+    setState(() {
+      _savingTerms = true;
+      _error = null;
+    });
+    try {
+      await const DreamForceAuthApi().acceptCurrentTerms();
+      if (mounted) setState(() => _needsTerms = false);
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = error is AuthApiException
+              ? error.message
+              : 'Could not save your agreement. Check the network, then retry.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _savingTerms = false);
+    }
+  }
+
+  Future<void> _logout() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    await _clearReminders();
+    try {
+      await const DreamForceAuthApi().logout();
+    } catch (error) {
+      _error =
+          'Local session cleared; server logout could not be confirmed. (${_safeError(error)})';
+      try {
+        await const DreamForceAuthApi().clearSession();
+      } catch (_) {
+        // Storage is unavailable; the login screen is still shown.
+      }
+    }
+    await _forgetGoogleAccount();
     if (mounted) {
       setState(() {
         _user = null;
+        _needsTerms = false;
+        _creatingAccount = false;
+        _canRetryRestore = false;
         _loading = false;
       });
     }
@@ -190,6 +306,18 @@ class _AuthGateState extends State<AuthGate> {
   @override
   Widget build(BuildContext context) {
     if (_loading) return const SplashScreen();
+    if (_user != null && _needsTerms) {
+      return LegalReaderScreen(
+        title: 'Updated Terms and Privacy',
+        intro: 'The Terms and Privacy Policy were updated. Read and agree once to continue. You stay logged in.',
+        documents: const [termsDocument, privacyDocument],
+        onAgree: _acceptUpdatedTerms,
+        secondaryLabel: 'Log out',
+        onSecondary: _logout,
+        busy: _savingTerms,
+        error: _error,
+      );
+    }
     if (_user != null) return widget.child(_user!, _logout);
     if (_canRetryRestore) {
       return Scaffold(
@@ -211,21 +339,37 @@ class _AuthGateState extends State<AuthGate> {
                   },
                   child: const Text('Retry'),
                 ),
+                TextButton(
+                  onPressed: _logout,
+                  child: const Text('Log in again'),
+                ),
               ],
             ),
           ),
         ),
       );
     }
-    return AccountScreen(
+    if (_creatingAccount) {
+      return CreateAccountScreen(
+        error: _error,
+        loading: _signingIn,
+        termsAccepted: _termsAccepted,
+        screenTimeSyncConsent: _screenTimeSyncConsent,
+        onReadTerms: _readTerms,
+        onScreenTimeSyncConsentChanged: (value) =>
+            setState(() => _screenTimeSyncConsent = value),
+        onSignIn: _signIn,
+        onLogin: () => setState(() {
+          _creatingAccount = false;
+          _error = null;
+        }),
+      );
+    }
+    return LoginScreen(
       error: _error,
       loading: _signingIn,
-      termsAccepted: _termsAccepted,
-      screenTimeSyncConsent: _screenTimeSyncConsent,
-      onTermsAcceptedChanged: (value) => setState(() => _termsAccepted = value),
-      onScreenTimeSyncConsentChanged: (value) =>
-          setState(() => _screenTimeSyncConsent = value),
       onSignIn: _signIn,
+      onCreateAccount: _readTerms,
     );
   }
 }
@@ -254,102 +398,6 @@ class SplashScreen extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           const CircularProgressIndicator(),
-        ],
-      ),
-    ),
-  );
-}
-
-class AccountScreen extends StatelessWidget {
-  const AccountScreen({
-    required this.error,
-    required this.loading,
-    required this.termsAccepted,
-    required this.screenTimeSyncConsent,
-    required this.onTermsAcceptedChanged,
-    required this.onScreenTimeSyncConsentChanged,
-    required this.onSignIn,
-    super.key,
-  });
-  final String? error;
-  final bool loading;
-  final bool termsAccepted;
-  final bool screenTimeSyncConsent;
-  final ValueChanged<bool> onTermsAcceptedChanged;
-  final ValueChanged<bool> onScreenTimeSyncConsentChanged;
-  final VoidCallback onSignIn;
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(28),
-        children: [
-          const SizedBox(height: 20),
-          AspectRatio(
-            aspectRatio: 1936 / 544,
-            child: Image.asset(
-              'assets/images/cover.jpg',
-              fit: BoxFit.contain,
-              semanticLabel: 'Consistency Over Intensity',
-            ),
-          ),
-          const SizedBox(height: 28),
-          Text(
-            'Create account',
-            style: Theme.of(context).textTheme.headlineLarge,
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Sign in with Google to protect your activities, plans, and session history.',
-          ),
-          const SizedBox(height: 24),
-          if (error != null)
-            Card(
-              color: Theme.of(context).colorScheme.errorContainer,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Text(error!),
-              ),
-            ),
-          const SizedBox(height: 8),
-          CheckboxListTile(
-            value: termsAccepted,
-            onChanged: loading
-                ? null
-                : (value) => onTermsAcceptedChanged(value ?? false),
-            contentPadding: EdgeInsets.zero,
-            controlAffinity: ListTileControlAffinity.leading,
-            title: const Text(
-              'I have read the Privacy Policy and agree to the Terms and Conditions.',
-            ),
-          ),
-          CheckboxListTile(
-            value: screenTimeSyncConsent,
-            onChanged: loading
-                ? null
-                : (value) => onScreenTimeSyncConsentChanged(value ?? false),
-            contentPadding: EdgeInsets.zero,
-            controlAffinity: ListTileControlAffinity.leading,
-            title: const Text(
-              'I consent to sync daily screen-time summaries to my account.',
-            ),
-            subtitle: const Text(
-              'App names, daily totals, local dates, and time zone are stored in your account for Screen time Insights. No event timeline is uploaded. Turn sync off any time in Insights to delete synced data.',
-            ),
-          ),
-          const SizedBox(height: 8),
-          FilledButton.icon(
-            onPressed: loading || !termsAccepted ? null : onSignIn,
-            icon: const Icon(Icons.account_circle_outlined),
-            label: Text(
-              loading ? 'Connecting to Google…' : 'Continue with Google',
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Text(
-            'Screen-time sync is optional and also requires Android Usage Access.',
-            textAlign: TextAlign.center,
-          ),
         ],
       ),
     ),

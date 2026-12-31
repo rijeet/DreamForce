@@ -1,10 +1,11 @@
+import { withRequestLogging } from '@/src/interfaces/http/request-logging';
 import { NextResponse } from 'next/server';
 
 import { problemResponse, requireAdmin } from '../../../../src/interfaces/http/auth';
 
 export const runtime = 'nodejs';
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   try {
     const admin = await requireAdmin(request);
     return NextResponse.json({ status: 'ok', role: admin.role });
@@ -12,3 +13,5 @@ export async function GET(request: Request) {
     return problemResponse(error);
   }
 }
+
+export const GET = withRequestLogging('/v1/admin/health', handleGET);

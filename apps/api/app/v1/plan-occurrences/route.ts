@@ -1,19 +1,19 @@
+import { withRequestLogging } from '@/src/interfaces/http/request-logging';
 import { NextResponse } from 'next/server';
 
 import { listPlanOccurrences } from '@/src/application/mvp/mvp-service';
-import { HttpProblem, problemResponse, requireAuthenticatedUser } from '@/src/interfaces/http/auth';
+import { problemResponse, requireAuthenticatedUser, requireLocalDate } from '@/src/interfaces/http/auth';
 
 export const runtime = 'nodejs';
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   try {
     const user = await requireAuthenticatedUser(request);
-    const localDate = new URL(request.url).searchParams.get('localDate');
-    if (!localDate || !/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
-      throw new HttpProblem(400, 'INVALID_LOCAL_DATE');
-    }
+    const localDate = requireLocalDate(new URL(request.url).searchParams.get('localDate'));
     return NextResponse.json(await listPlanOccurrences(user.userId, localDate));
   } catch (error) {
     return problemResponse(error);
   }
 }
+
+export const GET = withRequestLogging('/v1/plan-occurrences', handleGET);
