@@ -34,6 +34,7 @@ class _InsightsScreenState extends State<InsightsScreen>
   ScreenTimeSummary? _localScreenTime;
   bool _screenTimeSyncEnabled = false;
   bool _syncingScreenTime = false;
+  bool _usagePromptOpen = false;
   Map<String, int> _activityHeatmap = const {};
   Map<String, int> _screenTimeHeatmap = const {};
 
@@ -453,6 +454,7 @@ class _InsightsScreenState extends State<InsightsScreen>
       }
       if (enabled) {
         await _loadScreenTime();
+        if (mounted) await _offerUsageAccess();
       } else {
         unawaited(_loadScreenTimeHeatmap());
       }
@@ -465,11 +467,50 @@ class _InsightsScreenState extends State<InsightsScreen>
       ? error.message
       : 'Could not load activity insights. Check your connection and try again.';
 
+  Future<void> _offerUsageAccess() async {
+    if (_usagePromptOpen || !mounted) return;
+    _usagePromptOpen = true;
+    try {
+      if (await DeviceSettings.hasUsageAccess() || !mounted) return;
+      final open = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Allow Usage Access?'),
+          content: const Text(
+            'Android requires Usage Access to read app screen-time totals. Open settings and allow Dream Force, then return here.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Not now'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Open settings'),
+            ),
+          ],
+        ),
+      );
+      if (open == true && mounted) {
+        await DeviceSettings.openUsageAccessSettings();
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Could not open Android Usage Access settings. Open them from Android Settings.',
+        );
+      }
+    } finally {
+      _usagePromptOpen = false;
+    }
+  }
+
   Future<void> _setScreen(int value) async {
     setState(() {
       _screen = value;
     });
     await _load();
+    if (value == 1 && mounted) await _offerUsageAccess();
   }
 
   Future<void> _setPeriod(_Period period) async {
@@ -508,7 +549,14 @@ class _InsightsScreenState extends State<InsightsScreen>
           ),
         ],
         selected: {_screen},
-        onSelectionChanged: (selection) => _setScreen(selection.first),
+        emptySelectionAllowed: true,
+        onSelectionChanged: (selection) {
+          if (selection.isEmpty) {
+            if (_screen == 1) unawaited(_offerUsageAccess());
+            return;
+          }
+          unawaited(_setScreen(selection.first));
+        },
       ),
       const SizedBox(height: 12),
       SegmentedButton<_Period>(
@@ -906,36 +954,22 @@ class _InsightsScreenState extends State<InsightsScreen>
 
   Widget _screenTimeContent(BuildContext context) {
     final summary = _screenTime;
-    if (summary == null ||
-        (!summary.hasPermission &&
-            !_screenTimeSyncEnabled &&
-            summary.total == Duration.zero &&
-            _screenTimeHeatmap.isEmpty)) {
+    if (summary == null) return _screenTimeSyncCard();
+    if (_localScreenTime?.hasPermission == false) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _screenTimeSyncCard(),
           if (_error != null) _syncErrorCard(),
-          _heatmapCard(),
-          const SizedBox(height: 12),
-          _selectedDayCard(context),
-          const SizedBox(height: 12),
           Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Android needs Usage Access permission to read app totals. Cloud sync starts only when you enable sync and grant this Android permission.',
-                  ),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: DeviceSettings.openUsageAccessSettings,
-                    icon: const Icon(Icons.settings_outlined),
-                    label: const Text('Set up Usage Access'),
-                  ),
-                ],
+            child: ListTile(
+              title: const Text('Usage Access is required'),
+              subtitle: const Text(
+                'Allow Dream Force in Android settings to read screen time.',
+              ),
+              trailing: TextButton(
+                onPressed: _offerUsageAccess,
+                child: const Text('Set up'),
               ),
             ),
           ),

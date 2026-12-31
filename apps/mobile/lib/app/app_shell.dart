@@ -91,6 +91,23 @@ class _AppShellState extends State<AppShell> {
     SessionMedia.setTransportHandler(_onSessionTransport);
     unawaited(_restoreCurrentSession());
     unawaited(_loadActivities());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_offerInitialNotifications());
+    });
+  }
+
+  Future<void> _offerInitialNotifications() async {
+    try {
+      await offerNotifications(
+        context,
+        preferenceKey: 'session_notification_asked',
+        title: 'Enable notifications?',
+        message: 'Get focus and rest alerts and see your running session in the notification shade. You can change this in Profile later.',
+        offerExactAlarms: false,
+      );
+    } catch (_) {
+      // Notifications remain optional.
+    }
   }
 
   Future<void> _restoreCurrentSession() async {

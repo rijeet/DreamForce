@@ -10,6 +10,7 @@ Future<bool> offerNotifications(
   required String preferenceKey,
   required String title,
   required String message,
+  bool offerExactAlarms = true,
 }) async {
   if (defaultTargetPlatform != TargetPlatform.android) return false;
   final preferences = await SharedPreferences.getInstance();
@@ -25,6 +26,7 @@ Future<bool> offerNotifications(
     allowed = newlyAllowed = await SessionMedia.requestNotificationPermission();
     if (!allowed) return false;
   }
+  if (!offerExactAlarms) return newlyAllowed;
   const exactKey = 'exact_alarm_asked';
   if (preferences.getBool(exactKey) == true ||
       await SessionMedia.canScheduleExactAlarms() ||
