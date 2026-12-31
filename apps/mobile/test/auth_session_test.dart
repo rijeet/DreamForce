@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:dream_force/core/local/pro_mode.dart';
+
 import 'package:dream_force/features/auth/data/dream_force_auth_api.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +15,8 @@ http.Response _problem(int status, String code) =>
     http.Response(jsonEncode({'code': code}), status);
 
 void main() {
+  setUpAll(() => ProMode.overrideForTests = false);
+  tearDownAll(() => ProMode.overrideForTests = null);
   TestWidgetsFlutterBinding.ensureInitialized();
   const api = DreamForceAuthApi();
 

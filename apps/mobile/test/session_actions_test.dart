@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:dream_force/core/local/pro_mode.dart';
+
 import 'package:dream_force/features/activities/domain/activity_draft.dart';
 import 'package:dream_force/features/activities/presentation/create_activity_screen.dart';
 import 'package:dream_force/features/auth/data/dream_force_auth_api.dart';
@@ -26,6 +28,8 @@ http.Response _json(Object body, [int status = 200]) =>
 Widget _app(Widget child) => MaterialApp(home: Scaffold(body: child));
 
 void main() {
+  setUpAll(() => ProMode.overrideForTests = false);
+  tearDownAll(() => ProMode.overrideForTests = null);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(
     () => FlutterSecureStorage.setMockInitialValues({

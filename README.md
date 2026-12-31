@@ -43,14 +43,31 @@ SELECT * FROM Log WHERE service = 'dream-force-api' SINCE 30 minutes ago
 
 ## Android release
 
-Install the Flutter SDK and configure the Android release signing key locally. From `apps/mobile`, build using the same Google Web client ID as the backend.
+Configure the Android release signing key in `apps/mobile/android/key.properties` locally. Never commit the key or passwords.
+
+From the repository root, build a versioned Pro APK with Flutter on PATH.
 
 ```powershell
-flutter pub get
-flutter build apk --release --dart-define=GOOGLE_SERVER_CLIENT_ID=YOUR_WEB_CLIENT_ID.apps.googleusercontent.com
+.\scripts\build-android-release.ps1
 ```
 
-The client defaults to the production API. Use `API_BASE_URL` at build time to select another HTTPS deployment.
+The script increments the patch and build numbers in `apps/mobile/pubspec.yaml` and writes the APK under `apps/mobile/build/releases`. To choose a version, pass `-ReleaseVersion 1.0.2+3` with a build number greater than the current one. Commit the updated pubspec version for each release.
+
+## Pro Android bundle
+
+The `pro` branch uses Android application ID `com.dreamforce.dream_force.pro`, display name `Dream Force Pro`, and the customized launcher logo. The package ID allows the Pro app to coexist with Dream Force.
+
+Pro opens directly into the app without an account. Activities, plans, reviews, sessions and screen-time history are stored on the device. Usage Access is required to collect screen time. The app saves observed usage so it remains visible after an app is uninstalled. Android may not expose all past usage, and Pro captures usage while open and when resumed.
+
+In Profile, create an encrypted backup with a password of at least 12 characters. Choose a destination using the Android file picker. To restore after reinstalling or moving phones, select the backup and enter its password. Restoring replaces current local data. Keep the password safe because it cannot be recovered. Uninstalling Pro removes its local data unless you saved a backup elsewhere.
+
+From the repository root, build the signed bundle with
+
+```powershell
+.\scripts\build-pro-bundle.ps1
+```
+
+The bundle is copied to `apps/mobile/build/releases/app-paid-release.aab`. The script accepts `-Flutter` when needed. Pro requires no Google OAuth or backend URL.
 
 ## Validation
 

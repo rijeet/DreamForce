@@ -29,6 +29,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val appInfoExecutor = Executors.newFixedThreadPool(2)
+    private val usageExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var notificationPermissionResult: MethodChannel.Result? = null
 
@@ -88,7 +89,17 @@ class MainActivity : FlutterActivity() {
                 "openNotificationSettings" -> { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)); result.success(null) }
                 "hasUsageAccess" -> result.success(hasUsageAccess())
                 "getDeviceTimezone" -> result.success(TimeZone.getDefault().id)
-                "getScreenTime" -> result.success(screenTime(call.argument<String>("period") ?: "day"))
+                "getScreenTime" -> {
+                    val period = call.argument<String>("period") ?: "day"
+                    usageExecutor.execute {
+                        try {
+                            val summary = screenTime(period)
+                            mainHandler.post { result.success(summary) }
+                        } catch (_: Exception) {
+                            mainHandler.post { result.error("USAGE_QUERY_FAILED", "Could not read screen time.", null) }
+                        }
+                    }
+                }
                 "getAppInfo" -> {
                     val requestedPackage = call.argument<String>("packageName")
                     if (requestedPackage.isNullOrBlank()) {
@@ -327,6 +338,7 @@ class MainActivity : FlutterActivity() {
             stopService(Intent(this, SessionForegroundService::class.java))
         }
         appInfoExecutor.shutdownNow()
+        usageExecutor.shutdownNow()
         super.onDestroy()
     }
 }

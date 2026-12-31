@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dream_force/core/local/pro_mode.dart';
+import 'package:dream_force/features/profile/presentation/pro_backup_card.dart';
+
 import 'package:dream_force/features/auth/data/dream_force_auth_api.dart';
 import 'package:dream_force/features/auth/domain/legal_content.dart';
+import 'package:dream_force/features/auth/domain/pro_legal_content.dart';
 import 'package:dream_force/features/auth/presentation/auth_gate.dart';
 import 'package:dream_force/features/auth/presentation/legal_reader_screen.dart';
 import 'package:dream_force/features/profile/domain/deletion_countdown.dart';
@@ -70,7 +74,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
     children: [
       Text('Profile', style: Theme.of(context).textTheme.headlineMedium),
       const SizedBox(height: 4),
-      const Text('Your private account details.'),
+      Text(
+        ProMode.enabled
+            ? 'Your private local profile.'
+            : 'Your private account details.',
+      ),
       const SizedBox(height: 20),
       Card(
         child: Padding(
@@ -94,51 +102,64 @@ class _ProfileScreenState extends State<ProfileScreen> {
               title: Text('Appearance'),
               subtitle: Text('System theme'),
             ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.description_outlined),
-              title: const Text('Terms and Conditions'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _openLegal('Terms and Conditions', termsDocument),
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.privacy_tip_outlined),
-              title: const Text('Privacy Policy'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _openLegal('Privacy Policy', privacyDocument),
-            ),
-            if (_loaded) ...[
+            ...[
               const Divider(height: 1),
-              if (_deletionDueAt == null)
-                ListTile(
-                  leading: const Icon(Icons.delete_outline),
-                  title: const Text('Delete account'),
-                  subtitle: const Text(
-                    'Confirm to start a 30-day timer. The account is deleted when it ends.',
-                  ),
-                  enabled: !_deleting,
-                  onTap: _confirmDelete,
-                )
-              else
-                _deletionTimer(),
+              ListTile(
+                leading: const Icon(Icons.description_outlined),
+                title: const Text('Terms and Conditions'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _openLegal(
+                  'Terms and Conditions',
+                  ProMode.enabled ? proTermsDocument : termsDocument,
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.privacy_tip_outlined),
+                title: const Text('Privacy Policy'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _openLegal(
+                  'Privacy Policy',
+                  ProMode.enabled ? proPrivacyDocument : privacyDocument,
+                ),
+              ),
+              if (!ProMode.enabled && _loaded) ...[
+                const Divider(height: 1),
+                if (_deletionDueAt == null)
+                  ListTile(
+                    leading: const Icon(Icons.delete_outline),
+                    title: const Text('Delete account'),
+                    subtitle: const Text(
+                      'Confirm to start a 30-day timer. The account is deleted when it ends.',
+                    ),
+                    enabled: !_deleting,
+                    onTap: _confirmDelete,
+                  )
+                else
+                  _deletionTimer(),
+              ],
             ],
           ],
         ),
       ),
+      if (ProMode.enabled) ...[
+        const SizedBox(height: 12),
+        const ProBackupCard(),
+      ],
       if (_profile != null) ...[
         const SizedBox(height: 12),
         NotificationSettingsCard(profile: _profile!),
       ],
       const SizedBox(height: 12),
-      Card(
-        child: ListTile(
-          leading: const Icon(Icons.logout),
-          title: const Text('Log out'),
-          subtitle: const Text('Sign out of Dream Force on this device.'),
-          onTap: _confirmLogout,
+      if (!ProMode.enabled)
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.logout),
+            title: const Text('Log out'),
+            subtitle: const Text('Sign out of Dream Force on this device.'),
+            onTap: _confirmLogout,
+          ),
         ),
-      ),
     ],
   );
 
@@ -146,7 +167,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     unawaited(
       Navigator.of(context).push<void>(
         MaterialPageRoute(
-          builder: (_) => LegalReaderScreen(title: title, documents: [document]),
+          builder: (_) =>
+              LegalReaderScreen(title: title, documents: [document]),
         ),
       ),
     );
@@ -165,7 +187,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
         title: Text(
           _displayName.text.isEmpty ? widget.user.email : _displayName.text,
         ),
-        subtitle: Text(widget.user.email),
+        subtitle: Text(
+          ProMode.enabled ? 'Stored on this device' : widget.user.email,
+        ),
         trailing: TextButton(
           onPressed: _loaded ? () => setState(() => _editing = true) : null,
           child: const Text('Edit profile'),
@@ -348,7 +372,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _city = knownDistrict(profile['city']);
     _profession = knownChoice(profileProfessions, profile['profession']);
     final due = profile['deletionDueAt'];
-    _deletionDueAt = profile['accountStatus'] == 'deletion_pending' && due != null
+    _deletionDueAt =
+        profile['accountStatus'] == 'deletion_pending' && due != null
         ? DateTime.tryParse(due.toString())?.toLocal()
         : null;
   }
@@ -463,7 +488,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 4),
-          const Text('Your account and its data are deleted when this reaches zero.'),
+          const Text(
+            'Your account and its data are deleted when this reaches zero.',
+          ),
           const SizedBox(height: 12),
           Text(
             deletionCountdown(due, DateTime.now()),
@@ -513,7 +540,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
       _error = null;
     });
     try {
-      final response = await const DreamForceAuthApi().request('DELETE', '/v1/me');
+      final response = await const DreamForceAuthApi().request(
+        'DELETE',
+        '/v1/me',
+      );
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       final due = DateTime.tryParse('${body['deletionDueAt']}')?.toLocal();
       if (!mounted) return;
@@ -594,7 +624,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<bool> _leaveIfDeleted(Object error) async {
-    if (error is! AuthApiException || !error.message.contains('ACCOUNT_DELETED')) {
+    if (error is! AuthApiException ||
+        !error.message.contains('ACCOUNT_DELETED')) {
       return false;
     }
     await widget.onLogout();

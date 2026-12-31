@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dream_force/core/local/pro_mode.dart';
+
 import 'package:dream_force/core/platform/device_settings.dart';
 import 'package:dream_force/core/platform/app_info_service.dart';
 import 'package:dream_force/features/auth/data/dream_force_auth_api.dart';
@@ -955,7 +957,7 @@ class _InsightsScreenState extends State<InsightsScreen>
   Widget _screenTimeContent(BuildContext context) {
     final summary = _screenTime;
     if (summary == null) return _screenTimeSyncCard();
-    if (_localScreenTime?.hasPermission == false) {
+    if (_localScreenTime?.hasPermission == false && !ProMode.enabled) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -983,6 +985,19 @@ class _InsightsScreenState extends State<InsightsScreen>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _screenTimeSyncCard(),
+        if (_localScreenTime?.hasPermission == false)
+          Card(
+            child: ListTile(
+              title: const Text('Usage Access is required'),
+              subtitle: const Text(
+                'Saved history remains available. Allow Usage Access to record new data.',
+              ),
+              trailing: TextButton(
+                onPressed: _offerUsageAccess,
+                child: const Text('Set up'),
+              ),
+            ),
+          ),
         if (_error != null) _syncErrorCard(),
         Card(
           color: Theme.of(context).colorScheme.primaryContainer,
@@ -1001,7 +1016,9 @@ class _InsightsScreenState extends State<InsightsScreen>
                   style: Theme.of(context).textTheme.headlineSmall,
                 ),
                 Text(
-                  _screenTimeSyncEnabled
+                  ProMode.enabled
+                      ? 'Saved on this device'
+                      : _screenTimeSyncEnabled
                       ? 'Synced to your account · ${_updatedLabel(summary.queriedAt)}'
                       : 'On this device only · Android Usage Access',
                 ),
@@ -1115,29 +1132,39 @@ class _InsightsScreenState extends State<InsightsScreen>
     );
   }
 
-  Widget _screenTimeSyncCard() => Card(
-    child: SwitchListTile(
-      value: _screenTimeSyncEnabled,
-      onChanged: _syncingScreenTime ? null : _setScreenTimeSync,
-      title: Text(
-        _screenTimeSyncEnabled
-            ? 'Screen-time sync is on'
-            : 'Sync screen time to your account',
-      ),
-      subtitle: Text(
-        _screenTimeSyncEnabled
-            ? 'Daily app totals are stored in your private account. Turning this off deletes synced records.'
-            : 'Optional: upload daily app names and totals for cross-device Screen time Insights. No event timeline is uploaded.',
-      ),
-      secondary: _syncingScreenTime
-          ? const SizedBox(
-              width: 24,
-              height: 24,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : const Icon(Icons.cloud_sync_outlined),
-    ),
-  );
+  Widget _screenTimeSyncCard() => ProMode.enabled
+      ? const Card(
+          child: ListTile(
+            leading: Icon(Icons.phone_android),
+            title: Text('Local screen-time history'),
+            subtitle: Text(
+              'Usage summaries are saved on this device when Usage Access is allowed.',
+            ),
+          ),
+        )
+      : Card(
+          child: SwitchListTile(
+            value: _screenTimeSyncEnabled,
+            onChanged: _syncingScreenTime ? null : _setScreenTimeSync,
+            title: Text(
+              _screenTimeSyncEnabled
+                  ? 'Screen-time sync is on'
+                  : 'Sync screen time to your account',
+            ),
+            subtitle: Text(
+              _screenTimeSyncEnabled
+                  ? 'Daily app totals are stored in your private account. Turning this off deletes synced records.'
+                  : 'Optional: upload daily app names and totals for cross-device Screen time Insights. No event timeline is uploaded.',
+            ),
+            secondary: _syncingScreenTime
+                ? const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.cloud_sync_outlined),
+          ),
+        );
 
   Widget _syncErrorCard() => Card(
     color: Theme.of(context).colorScheme.errorContainer,

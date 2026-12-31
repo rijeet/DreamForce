@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:dream_force/core/local/pro_mode.dart';
+
 import 'package:dream_force/app/app.dart';
 import 'package:dream_force/features/auth/data/dream_force_auth_api.dart';
 import 'package:dream_force/features/auth/domain/legal_content.dart';
@@ -55,6 +57,8 @@ http.Response _profile(String terms) => http.Response(
 );
 
 void main() {
+  setUpAll(() => ProMode.overrideForTests = false);
+  tearDownAll(() => ProMode.overrideForTests = null);
   testWidgets('login needs no agreement', (tester) async {
     await _phone(tester);
     FlutterSecureStorage.setMockInitialValues({});

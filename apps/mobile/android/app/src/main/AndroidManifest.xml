@@ -1,5 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.INTERNET" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
@@ -7,13 +7,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <application
-        android:label="Dream Force"
+        android:label="Dream Force Pro"
         android:name="${applicationName}"
-        android:icon="@drawable/app_logo"
+        android:icon="@drawable/pro_app_logo"
         android:allowBackup="false"
         android:fullBackupContent="false">
         <activity
-            android:name=".MainActivity"
+            android:name="com.dreamforce.dream_force.MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity=""
@@ -35,7 +35,7 @@
             </intent-filter>
         </activity>
         <service
-            android:name=".SessionForegroundService"
+            android:name="com.dreamforce.dream_force.SessionForegroundService"
             android:exported="false"
             android:foregroundServiceType="specialUse"
             android:stopWithTask="true">
@@ -44,7 +44,7 @@
                 android:value="A user-started focus timer keeps a visible session card and alerts when a block finishes." />
         </service>
         <receiver
-            android:name=".PlanReminderReceiver"
+            android:name="com.dreamforce.dream_force.PlanReminderReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

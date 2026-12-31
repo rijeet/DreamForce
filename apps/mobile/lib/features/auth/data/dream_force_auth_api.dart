@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:dream_force/core/local/pro_local_api.dart';
+import 'package:dream_force/core/local/pro_mode.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -94,6 +97,23 @@ class DreamForceAuthApi {
     Object? body,
     String? idempotencyKey,
   }) async {
+    if (ProMode.enabled) {
+      final response = await ProLocalApi.instance.request(
+        method,
+        path,
+        body: body,
+        idempotencyKey: idempotencyKey,
+      );
+      if (response.statusCode >= 400) {
+        throw AuthApiException(
+          'Could not complete the local operation.',
+          code:
+              (jsonDecode(response.body) as Map<String, dynamic>)['code']
+                  as String?,
+        );
+      }
+      return response;
+    }
     var token = await _storage.read(key: _accessKey);
     if (token == null || _accessTokenNeedsRefresh(token)) {
       if (token == null && await _storage.read(key: _refreshKey) == null) {

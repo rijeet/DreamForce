@@ -17,7 +17,17 @@ abstract final class AppInfoService {
     String? fallbackLabel,
   }) {
     final cached = _cache[packageName];
-    if (cached != null) return Future.value(cached);
+    if (cached != null) {
+      if (cached.label == packageName && fallbackLabel != null) {
+        final updated = AppInfo(
+          label: fallbackLabel,
+          iconBytes: cached.iconBytes,
+        );
+        _cache[packageName] = updated;
+        return Future.value(updated);
+      }
+      return Future.value(cached);
+    }
     final existing = _inFlight[packageName];
     if (existing != null) return existing;
 
@@ -36,8 +46,11 @@ abstract final class AppInfoService {
         {'packageName': packageName},
       );
       final bytes = result?['iconPng'];
+      final resolvedLabel = result?['label'] as String?;
       final info = AppInfo(
-        label: result?['label'] as String? ?? fallbackLabel ?? packageName,
+        label: resolvedLabel == null || resolvedLabel == packageName
+            ? fallbackLabel ?? packageName
+            : resolvedLabel,
         iconBytes: bytes is Uint8List ? bytes : null,
       );
       _cache[packageName] = info;

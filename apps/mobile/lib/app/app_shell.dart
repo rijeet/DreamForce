@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dream_force/core/local/pro_mode.dart';
+import 'package:dream_force/core/local/pro_local_api.dart';
+
 import 'package:dream_force/features/activities/domain/activity_draft.dart';
 import 'package:dream_force/features/auth/presentation/auth_gate.dart';
 import 'package:dream_force/features/activities/presentation/choose_activity_screen.dart';
@@ -38,7 +41,10 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
+  Timer? _usageCaptureTimer;
+  bool _capturedUsageYear = false;
+  bool _capturingUsageYear = false;
   var _page = _ShellPage.today;
   FocusSession? _session;
   final _activities = <ActivityDraft>[
@@ -88,12 +94,45 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
+    if (ProMode.enabled) {
+      WidgetsBinding.instance.addObserver(this);
+      unawaited(_captureLocalUsage(period: 'year'));
+      _usageCaptureTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+        if (WidgetsBinding.instance.lifecycleState ==
+            AppLifecycleState.resumed) {
+          unawaited(_captureLocalUsage());
+        }
+      });
+    }
     SessionMedia.setTransportHandler(_onSessionTransport);
     unawaited(_restoreCurrentSession());
     unawaited(_loadActivities());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_offerInitialNotifications());
     });
+  }
+
+  Future<void> _captureLocalUsage({String period = 'day'}) async {
+    final selectedPeriod = _capturedUsageYear ? period : 'year';
+    if (selectedPeriod == 'year' && _capturingUsageYear) return;
+    if (selectedPeriod == 'year') _capturingUsageYear = true;
+    try {
+      final captured = await ProLocalApi.instance.captureUsage(
+        period: selectedPeriod,
+      );
+      if (selectedPeriod == 'year' && captured) _capturedUsageYear = true;
+    } catch (_) {
+      // Usage Access is optional and can be revoked in Android settings.
+    } finally {
+      if (selectedPeriod == 'year') _capturingUsageYear = false;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (ProMode.enabled && state == AppLifecycleState.resumed) {
+      unawaited(_captureLocalUsage());
+    }
   }
 
   Future<void> _offerInitialNotifications() async {
@@ -490,6 +529,8 @@ class _AppShellState extends State<AppShell> {
 
   @override
   void dispose() {
+    if (ProMode.enabled) WidgetsBinding.instance.removeObserver(this);
+    _usageCaptureTimer?.cancel();
     SessionMedia.setTransportHandler(null);
     _attachSessionMedia(null);
     _session?.dispose();
