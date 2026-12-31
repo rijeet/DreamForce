@@ -32,6 +32,7 @@ Date: 31 December 2026, updated after all listed bugs were fixed. Covers the API
 | 20 | Low | Unrelated errors say "Sign-in failed" | Fixed |
 | 21 | Low | Session complete text is wrong for 90 minutes | Fixed |
 | 22 | High | Editing a plan resets today's finished activities | Fixed |
+| 23 | Critical | Account deletion fails if a plan uses the user's own activity | Fixed |
 
 ## Fixed
 
@@ -170,4 +171,11 @@ Date: 31 December 2026, updated after all listed bugs were fixed. Covers the API
 - **Cause:** saving deleted today's planned items without checking for sessions. It also replaced every plan entry, so the items that were kept lost their link and were created again.
 - **Fix:** items that were started, finished or skipped are kept, as are past items. Each is linked to the matching new entry. An activity whose only session was cancelled can still be moved to a new time today.
 - **Limit:** duplicates created before this fix are not removed.
+- **Confirmed:** Run, before and after the fix.
+
+### 23. Account deletion fails if a plan uses the user's own activity (Critical)
+- **Where:** `apps/api/src/application/account/account-deletion.ts`
+- **What happened:** after the 30-day wait, the account and its data were not deleted if the user's weekly plan included an activity they had created. One such account also stopped the daily clean-up job from deleting any other due account.
+- **Cause:** the database does not allow an activity to be deleted while a plan uses it. Deleting the user tried to remove the activities before the plans.
+- **Fix:** plans are deleted first, in the same SQL statement as the account, so either everything is deleted or nothing is. The daily job handles each account separately, so one failure no longer stops the others.
 - **Confirmed:** Run, before and after the fix.
