@@ -19,6 +19,7 @@ import type {
 } from '@dream-force/api-contract';
 
 import { finalizeDueAccountDeletion } from '../account/account-deletion';
+import { focusSchedule } from '../../domain/focus-schedule';
 import { invalidatePlanDayCache, readCachedPlanDay, writeCachedPlanDay } from '../../infrastructure/cache/plan-day-cache';
 import { createDatabaseClient } from '../../infrastructure/database/neon';
 import { HttpProblem } from '../../interfaces/http/auth';
@@ -291,13 +292,6 @@ export async function archiveActivity(userId: string, id: string) {
   await invalidatePlanDayCache(userId);
 }
 
-function schedule(totalMinutes: number) {
-  if (totalMinutes === 90) return [{ type: 'focus', seconds: 2400 }, { type: 'rest', seconds: 300 }, { type: 'focus', seconds: 2400 }, { type: 'rest', seconds: 300 }];
-  const totalSeconds = totalMinutes * 60;
-  const focusSeconds = Math.round(totalSeconds * 5 / 6);
-  return [{ type: 'focus', seconds: focusSeconds }, { type: 'rest', seconds: totalSeconds - focusSeconds }];
-}
-
 const CREATE_SESSION_ENDPOINT = 'POST /v1/sessions';
 
 /** Returns the session an earlier request with this key created, if any. */
@@ -333,7 +327,7 @@ export async function createFocusSession(userId: string, input: SessionInput, id
       conflict('PLAN_OCCURRENCE_TEMPLATE_MISMATCH');
     }
   }
-  const phases = schedule(input.plannedMinutes).map((phase, position) => ({ position, ...phase }));
+  const phases = focusSchedule(input.plannedMinutes).map((phase, position) => ({ position, ...phase }));
   const now = new Date();
   const target = new Date(now.getTime() + phases[0].seconds * 1000);
   const sessionId = randomUUID();
