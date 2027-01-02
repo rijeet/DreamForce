@@ -113,6 +113,31 @@ void main() {
     },
   );
 
+  test('long sessions use four cycles and preserve stored schedules', () async {
+    final session = await request('POST', '/v1/sessions', {
+      'name': 'Study',
+      'plannedMinutes': 180,
+    }) as Map;
+    expect(session['phaseSeconds'], [
+      2400,
+      300,
+      2400,
+      300,
+      2400,
+      300,
+      2400,
+      300,
+    ]);
+    expect((session['phases'] as List).length, 8);
+    await store.put('sessions', session['id'] as String, {
+      ...Map<String, dynamic>.from(session),
+      'phaseSeconds': [9000, 1800],
+    });
+    final restored = await request('GET', '/v1/sessions/current') as Map;
+    expect((restored['phases'] as List).length, 2);
+    expect(restored['phases'][0]['plannedSeconds'], 9000);
+  });
+
   test('screen-time history survives missing or smaller later readings', () async {
     final now = DateTime.now();
     final day =

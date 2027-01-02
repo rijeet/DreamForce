@@ -317,7 +317,7 @@ class ProLocalApi {
         for (final row in await store.all('sessions')) {
           await _advance(row);
           if (row['status'] == 'running' || row['status'] == 'paused') {
-            return _response(row);
+            return _sessionResponse(row);
           }
         }
         return _response(null);
@@ -335,7 +335,7 @@ class ProLocalApi {
             );
             if (existing != null) {
               await _advance(existing);
-              return _response(existing);
+              return _sessionResponse(existing);
             }
           }
         }
@@ -346,11 +346,10 @@ class ProLocalApi {
           }
         }
         final minutes = body['plannedMinutes'] as int? ?? 25;
-        final total = minutes * 60;
-        final focus = (total * 5 / 6).round();
-        final phases = minutes == 90
-            ? [2400, 300, 2400, 300]
-            : [focus, total - focus];
+        if (minutes < 1 || minutes > 480) {
+          return _error('INVALID_DURATION', 400);
+        }
+        final phases = _focusPhaseSeconds(minutes);
         final now = _now();
         final id = _id();
         final row = {
@@ -379,7 +378,7 @@ class ProLocalApi {
             'displayState': 'started',
           });
         }
-        return _response(row, 201);
+        return _sessionResponse(row, 201);
       }
       if (parts.length >= 3) {
         final row = await store.get('sessions', parts[2]);
@@ -436,7 +435,7 @@ class ProLocalApi {
           row['version'] = (row['version'] as int) + 1;
           await store.put('sessions', parts[2], row);
         }
-        return _response(row);
+        return _sessionResponse(row);
       }
     }
     if (resource == 'insights' && parts.length == 3 && parts[2] == 'activity') {
@@ -494,6 +493,39 @@ class ProLocalApi {
       });
     }
     return _error('LOCAL_OPERATION_UNSUPPORTED', 400);
+  }
+
+  // Match the API schedule while retaining the stored phases of older sessions.
+  List<int> _focusPhaseSeconds(int minutes) {
+    final total = minutes * 60;
+    if (minutes < 90) {
+      final focus = (total * 5 / 6).round();
+      return [focus, total - focus];
+    }
+    final cycles = (total + 2699) ~/ 2700;
+    final base = total ~/ cycles;
+    final extra = total % cycles;
+    final phases = <int>[];
+    for (var i = 0; i < cycles; i++) {
+      final duration = base + (i < extra ? 1 : 0);
+      final focus = (duration * 8 / 9).round();
+      phases.addAll([focus, duration - focus]);
+    }
+    return phases;
+  }
+
+  http.Response _sessionResponse(LocalRecord row, [int status = 200]) {
+    final seconds = (row['phaseSeconds'] as List).cast<int>();
+    return _response({
+      ...row,
+      'phases': [
+        for (var i = 0; i < seconds.length; i++)
+          {
+            'phaseType': i.isEven ? 'focus' : 'rest',
+            'plannedSeconds': seconds[i],
+          },
+      ],
+    }, status);
   }
 
   List<LocalRecord> _entries(Object? value) => [
