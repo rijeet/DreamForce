@@ -138,6 +138,7 @@ class _AppShellState extends State<AppShell> {
             plannedMinutes: plannedMinutes,
           ),
           remoteId: value['id'] as String?,
+          phases: FocusSession.parsePhases(value['phases']),
           version: value['version'] as int? ?? 1,
           phaseIndex: value['currentPhaseIndex'] as int? ?? 0,
           status: remoteStatus,
@@ -306,6 +307,7 @@ class _AppShellState extends State<AppShell> {
       _session = FocusSession(
         activity,
         remoteId: remote['id'] as String?,
+        phases: FocusSession.parsePhases(remote['phases']),
         version: remote['version'] as int? ?? 1,
         phaseIndex: remote['currentPhaseIndex'] as int? ?? 0,
         phaseTargetEndAt: DateTime.tryParse(

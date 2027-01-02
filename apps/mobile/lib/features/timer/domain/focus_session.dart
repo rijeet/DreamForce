@@ -23,8 +23,10 @@ class FocusSession extends ChangeNotifier {
     this.phaseIndex = 0,
     this.status = SessionStatus.running,
     this.pausedAt,
+    List<SessionPhase>? phases,
   }) : startedAt = DateTime.now(),
-       _remoteVersion = version {
+       _remoteVersion = version,
+       _scheduledPhases = phases {
     _phaseEndsAt =
         phaseTargetEndAt ??
         DateTime.now().add(Duration(seconds: _phases.first.seconds));
@@ -37,6 +39,7 @@ class FocusSession extends ChangeNotifier {
   final ActivityDraft activity;
   final String? remoteId;
   int _remoteVersion;
+  List<SessionPhase>? _scheduledPhases;
   final DateTime startedAt;
   late DateTime _phaseEndsAt;
   late Timer _ticker;
@@ -46,7 +49,31 @@ class FocusSession extends ChangeNotifier {
   var _syncingRemote = false;
   var _disposed = false;
   DateTime? _lastRemoteSyncAt;
-  List<SessionPhase> get _phases {
+
+  /// Read the schedule stored with the session, including sessions created by
+  /// older versions whose block lengths may differ from the current policy.
+  static List<SessionPhase>? parsePhases(Object? value) {
+    if (value is! List || value.length < 2 || value.length.isOdd) return null;
+    final phases = <SessionPhase>[];
+    for (var i = 0; i < value.length; i++) {
+      final row = value[i];
+      if (row is! Map) return null;
+      final type = row['phaseType'];
+      final seconds = row['plannedSeconds'];
+      if (type != (i.isEven ? 'focus' : 'rest') ||
+          seconds is! int ||
+          seconds <= 0) {
+        return null;
+      }
+      phases.add(SessionPhase(i.isEven ? 'Focus' : 'Rest', seconds));
+    }
+    return List.unmodifiable(phases);
+  }
+
+  List<SessionPhase> get _phases => _scheduledPhases ?? _legacyPhases;
+
+  // Compatibility for older API responses without a persisted phase list.
+  List<SessionPhase> get _legacyPhases {
     if (activity.plannedSeconds == 90 * 60) {
       return const [
         SessionPhase('Focus', 2400),
@@ -178,6 +205,7 @@ class FocusSession extends ChangeNotifier {
     );
     final snapshot = jsonDecode(response.body) as Map<String, dynamic>;
     final remoteStatus = snapshot['status'] as String?;
+    _scheduledPhases = parsePhases(snapshot['phases']) ?? _scheduledPhases;
     final remotePhaseIndex = snapshot['currentPhaseIndex'] as int?;
     final target = snapshot['phaseTargetEndAt'] as String?;
     if (remotePhaseIndex != null &&
